@@ -55,7 +55,7 @@ test("three life-pair puzzles per day: structure, gap, modes, bridgeability", ()
       // (40-160y strict; only relaxed fallbacks on thin tables go lower)
       if (WELL_KNOWN.length >= 200) assert.ok(gap >= 10, `${key} #${p.n}: gap only ${gap}y`);
       // window is bounded (sanity cap; tiny placeholder tables may fall back further)
-      const maxSpan = WELL_KNOWN.length >= 200 ? 500 : 1500;
+      const maxSpan = 200; // daily windows are never more than 200 years
       assert.ok(p.span > 0 && p.span <= maxSpan, `span ${p.span}`);
       // the gap must be bridgeable with table people of the puzzle's category
       // (guaranteed by construction on a full table; best-effort on tiny ones)

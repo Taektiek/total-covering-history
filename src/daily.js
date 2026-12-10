@@ -102,7 +102,7 @@ const BANDS = [
   { maxBirth: 1000 },               // #3 old
 ];
 const MIN_GAP = 40, MAX_GAP = 160;  // the gap between the two lives, in years
-const MAX_SPAN = 400;               // sanity cap on the whole window
+const MAX_SPAN = 200;               // the playable window [anchor.birth, end.death] is NEVER more than 200 years
 const MAX_BRIDGERS = 5;
 
 function shuffled(rng, arr) {
@@ -188,8 +188,8 @@ function buildDailyPuzzles(dateKey, presentYear) {
     // strict first, then progressively relaxed so a puzzle is always produced
     const attempts = [
       { minGap: MIN_GAP, maxGap: MAX_GAP, maxSpan: MAX_SPAN, maxBridgers: MAX_BRIDGERS, topN: 40, maxEndsPerAnchor: 12 },
-      { minGap: 25, maxGap: 200, maxSpan: 450, maxBridgers: 8, topN: 100, maxEndsPerAnchor: 30 },
-      { minGap: 10, maxGap: 260, maxSpan: 500, maxBridgers: 12, topN: 400, maxEndsPerAnchor: 80 },
+      { minGap: 25, maxGap: 200, maxSpan: MAX_SPAN, maxBridgers: 8, topN: 100, maxEndsPerAnchor: 30 },
+      { minGap: 10, maxGap: 200, maxSpan: MAX_SPAN, maxBridgers: 12, topN: 400, maxEndsPerAnchor: 80 },
     ];
     let pair = null;
     for (const opts of attempts) { pair = pickPair(rng, pool, rawById, band, modes[i], opts, candsFor(modes[i])); if (pair) break; }
