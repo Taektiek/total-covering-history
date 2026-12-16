@@ -14,7 +14,7 @@ Data comes live from [Wikidata](https://www.wikidata.org) and [Wikipedia](https:
 ## Features
 
 - **📅 Daily puzzles** — two per day (seeded deterministically by date), plus a 14-day **Daily Archive** and streak tracker:
-  1. **⚡ Quick Bridge** — modern household names, open category, ~45–105y gap (`par` 1–2), verified with multiple famous solutions.
+  1. **⚡ Quick Bridge** — household names from ~1600+, open category, ~85–135y gap (`par` 2), verified with multiple famous solutions.
   2. **🔥 Daily Challenge** — rotates by day of week (Mon Modern Bridge · Tue Women/Writers · Wed Pure Era Cover with no preloaded endpoints · Thu Scientists/Artists · Fri Historical Leap · Sat Weekend Epic · Sun Philosophers/Rulers).
   Scored by **bridgers added** (excluding preloaded endpoints) compared against computed **par** (`🌟`/`🥇`/`🥈`/`🥉`), with ties broken by solve time. Copy a **📋 spoiler-free result** card or a full **🔗 share link**, and view your best runs & history on the **🏆 Daily Board** (with inline player name editing).
 - **👋 Tutorial** — a one-minute intro puzzle bridging two recent lives (John Lennon → Harry Styles, 1980–1994 gap — one well-chosen add wins), with a coach banner. Offered on the home screen.

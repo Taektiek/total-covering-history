@@ -210,11 +210,11 @@ export function challengeSpecFor(dateKey) {
     case 1: // Monday
       return {
         dayName: "Monday", theme: "Modern Bridge", icon: "🌉", type: "pair", mode: null,
-        band: { minBirth: 1750, maxBirth: 1960 },
+        band: { minBirth: 1750, maxBirth: 1950 },
         attempts: [
-          { minGap: 90, maxGap: 150, minPar: 2, maxPar: 3, minSl: 80, minMargin: 8, requireRedundancy: true },
-          { minGap: 60, maxGap: 170, minPar: 1, maxPar: 4, minSl: 40, minMargin: 4, requireRedundancy: false },
-          { minGap: 20, maxGap: 200, minPar: 1, maxPar: 6, minSl: 0, minMargin: 1, requireRedundancy: false },
+          { minGap: 115, maxGap: 170, minPar: 2, maxPar: 3, minSl: 70, minMargin: 8, requireRedundancy: true },
+          { minGap: 80, maxGap: 185, minPar: 2, maxPar: 4, minSl: 40, minMargin: 4, requireRedundancy: false },
+          { minGap: 25, maxGap: 200, minPar: 1, maxPar: 6, minSl: 0, minMargin: 1, requireRedundancy: false },
         ],
       };
     case 2: { // Tuesday
@@ -293,13 +293,13 @@ export function challengeSpecFor(dateKey) {
 
 const QUICK_SPEC = {
   theme: "Quick Bridge", icon: "⚡", type: "pair", mode: null,
-  band: { minBirth: 1750, maxBirth: 1985 },
+  band: { minBirth: 1600, maxBirth: 1920 },
   attempts: [
-    // Household names, dead endpoints, 45–105y gap, par 1–2, rich solvability
-    { minGap: 45, maxGap: 105, minPar: 1, maxPar: 2, minSl: 70, minMargin: 10, requireRedundancy: true, allowAliveEnd: false },
-    { minGap: 35, maxGap: 120, minPar: 1, maxPar: 3, minSl: 65, minMargin: 6, requireRedundancy: false, allowAliveEnd: false },
-    { minGap: 15, maxGap: 150, minPar: 1, maxPar: 4, minSl: 30, minMargin: 2, requireRedundancy: false, allowAliveEnd: true },
-    { minGap: 10, maxGap: 180, minPar: 1, maxPar: 6, minSl: 0, minMargin: 1, requireRedundancy: false, allowAliveEnd: true },
+    // Household names from ~1600+, dead endpoints, ~85–135y gap, par 2–3, rich solvability
+    { minGap: 85, maxGap: 135, minPar: 2, maxPar: 3, minSl: 65, minMargin: 10, requireRedundancy: true, allowAliveEnd: false },
+    { minGap: 65, maxGap: 150, minPar: 2, maxPar: 3, minSl: 40, minMargin: 6, requireRedundancy: false, allowAliveEnd: false },
+    { minGap: 40, maxGap: 165, minPar: 1, maxPar: 4, minSl: 20, minMargin: 2, requireRedundancy: false, allowAliveEnd: true },
+    { minGap: 15, maxGap: 185, minPar: 1, maxPar: 6, minSl: 0, minMargin: 1, requireRedundancy: false, allowAliveEnd: true },
   ],
 };
 
