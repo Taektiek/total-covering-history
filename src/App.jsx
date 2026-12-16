@@ -16,7 +16,8 @@ import StartScreen from "./StartScreen";
 import Leaderboard from "./Leaderboard";
 import { useIsMobile } from "./useIsMobile";
 import {
-  loadBoard, submitResult, boardFor, playerName, fmtMs, dailyPuzzles, dailyDef, nextDaily,
+  loadBoard, submitResult, getPlayerName, setPlayerName, fmtMs,
+  dailyPuzzles, dailyDef, nextDaily, dailyMedal, formatDailyShare, dateKeyOf, wellKnownById,
 } from "./daily.js";
 
 // ☰ dropdown with the secondary actions (save/load/share/labs/…), kept out of
@@ -88,9 +89,12 @@ export default function App() {
   const shareLoadedRef = useRef(false);
 
   // daily puzzles + local leaderboard
-  const [daily, setDaily] = useState(null); // { dateKey, n } while in a daily
+  const [daily, setDaily] = useState(null); // { dateKey, n, ... } while in a daily
   const dailyStartRef = useRef(0);
+  const dailyElapsedRef = useRef(0);
+  const [lastSolveMs, setLastSolveMs] = useState(null);
   const [board, setBoard] = useState(() => loadBoard());
+  const [playerDisplayName, setPlayerDisplayName] = useState(() => getPlayerName());
   const [boardForModal, setBoardForModal] = useState(null); // { dateKey, n }
   const [lastResultId, setLastResultId] = useState(null);
 
@@ -104,20 +108,37 @@ export default function App() {
 
   // ------------------------------------------------------ challenge loading
   // def: { key, name, mode, anchorId, endId?, endYear?, custom? } — optionally
-  // with `extraPeople` (QIDs) to preload, and `range` to restore a save.
-  const startChallenge = useCallback(async (def, extraPeople = [], restoreRange = null) => {
-    setStarting(true); setLoadError("");
+  // with `extraPeople` (QIDs) to preload, `range`, and `restoreElapsedMs`.
+  const startChallenge = useCallback(async (def, extraPeople = [], restoreRange = null, restoreElapsedMs = 0) => {
+    setStarting(true); setLoadError(""); setNotice("");
     try {
       let anchor = null, end = null, bounds = null;
+      const resolveEndpoint = async (qid, pinnedBirth, pinnedDeath, pinnedLabel) => {
+        // For daily puzzles, pin birth/death to WELL_KNOWN so live Wikidata edits
+        // can never break solvability or contradict StartScreen, and start instantly.
+        if (def.daily) {
+          const wk = wellKnownById(qid);
+          if (wk) {
+            return {
+              id: qid,
+              label: pinnedLabel || wk.label,
+              desc: "",
+              birth: pinnedBirth ?? wk.birth,
+              death: pinnedDeath ?? (wk.death ?? PRESENT),
+            };
+          }
+        }
+        return fetchPersonFull(qid, false);
+      };
       if (def.anchorId) {
-        anchor = await fetchPersonFull(def.anchorId, false); // anchors may be non-human (Homer)
+        anchor = await resolveEndpoint(def.anchorId, def.daily?.anchorBirth, def.daily?.anchorDeath, def.daily?.anchorLabel);
         if (!anchor || anchor.birth === null) {
           setLoadError(`Couldn't load the starting person (${def.anchorId}). Try another challenge.`);
           setStarting(false);
           return false;
         }
         if (def.endId) {
-          end = await fetchPersonFull(def.endId, false);
+          end = await resolveEndpoint(def.endId, def.daily?.endBirth, def.daily?.endDeath, def.daily?.endLabel);
           if (!end || end.death === null || end.death <= anchor.death) {
             setLoadError(`The ending person (${def.endId}) has no usable death date after ${anchor.label}'s death.`);
             setStarting(false);
@@ -126,7 +147,7 @@ export default function App() {
         }
         bounds = [anchor.birth, end ? end.death : (def.endYear ?? PRESENT)];
       } else if (def.startYear != null && def.endYear != null) {
-        // range-only challenge (daily puzzles): pure year window, no anchor person
+        // range-only challenge (e.g. Wednesday Era Cover daily): pure year window
         bounds = [def.startYear, def.endYear];
       } else {
         setLoadError("The challenge needs a starting person or a year range.");
@@ -160,10 +181,13 @@ export default function App() {
         key: def.key, name: def.name, mode: def.mode ?? null, custom: !!def.custom,
         anchorId: def.anchorId ?? null, endId: def.endId ?? null, endYear: def.endYear ?? null,
         startYear: def.startYear ?? null, anchor, end, bounds, daily: def.daily ?? null,
+        par: def.par ?? def.daily?.par ?? null,
         tutorial: !!def.tutorial,
       });
       setDaily(def.daily ?? null);
+      dailyElapsedRef.current = Math.max(0, Number(restoreElapsedMs) || 0);
       dailyStartRef.current = Date.now();
+      setLastSolveMs(null);
       setPeople(preloaded);
       setView([bounds[0], bounds[1]]);
       setChallengeRange(restoreRange || null);
@@ -181,17 +205,23 @@ export default function App() {
     }
   }, []);
 
-  // submit a finished daily run to the local leaderboard (best only, timed)
-  const submitDaily = useCallback((d, count) => {
-    const ms = Date.now() - dailyStartRef.current;
+  const currentDailyMs = () =>
+    dailyElapsedRef.current + Math.max(0, Date.now() - dailyStartRef.current);
+
+  // submit a finished daily run to the local leaderboard (best only, by bridgers added then time)
+  const submitDaily = useCallback((d, bridgers) => {
+    const ms = currentDailyMs();
+    setLastSolveMs(ms);
     const { board: nextBoard, improved } = submitResult(board, {
-      dateKey: d.dateKey, n: d.n, name: playerName(), people: count, ms,
+      dateKey: d.dateKey, n: d.n, name: getPlayerName(), bridgers, par: d.par ?? null, ms,
     });
     setBoard(nextBoard);
     setLastResultId(nextBoard.entries.find(x => x.dateKey === d.dateKey && x.n === d.n)?.id ?? null);
+    const medal = dailyMedal(bridgers, d.par);
+    const unit = bridgers === 1 ? "bridger" : "bridgers";
     setNotice(improved
-      ? `📅 Daily submitted — ${count} people in ${fmtMs(ms)}! 🏆 Open the leaderboard to see your rank.`
-      : `📅 Daily finished — ${count} people in ${fmtMs(ms)} (best stays on the board).`);
+      ? `${medal.icon} New daily best — ${bridgers} ${unit} in ${fmtMs(ms)}!`
+      : `${medal.icon} Daily solved — ${bridgers} ${unit} in ${fmtMs(ms)} (your best stays on the board).`);
   }, [board]);
 
   // ------------------------------------------------------------ labs
@@ -204,7 +234,7 @@ export default function App() {
     const t = setTimeout(() => {
       try {
         const payload = decodeShare(h.slice(3));
-        if (payload?.challenge?.anchorId && Array.isArray(payload.ids)) {
+        if ((payload?.challenge?.anchorId || payload?.challenge?.startYear != null) && Array.isArray(payload.ids)) {
           startChallenge(payload.challenge, payload.ids, Array.isArray(payload.range) ? payload.range : null);
         }
       } catch { /* bad hash — ignore */ }
@@ -258,22 +288,30 @@ export default function App() {
   );
   const fullyCovered = gaps.length === 0;
   const coverPct = Math.min(100, (total / SPAN) * 100).toFixed(1);
+  const preloadedCount = (challenge?.anchor ? 1 : 0) + (challenge?.end ? 1 : 0);
+  const addedCount = Math.max(0, people.length - preloadedCount);
 
-  // the game is won once the whole timeline is covered (the anchor alone never counts)
-  const won = !!challenge && fullyCovered && people.length > (challenge.anchor ? 1 : 0) && !wonDismissed;
+  // the game is won once the whole timeline is covered with at least 1 added person
+  const won = !!challenge && fullyCovered && addedCount > 0 && !wonDismissed;
 
-  // daily chain: when a daily puzzle is won, the next one of the day starts
-  // automatically after a short countdown (the win banner can jump ahead too)
+  // today's puzzle chain (for "Next puzzle" CTA on the win banner — no forced auto-advance)
   const todayPuzzles = useMemo(() => (daily ? dailyPuzzles(daily.dateKey, PRESENT) : []), [daily]);
   const nextPuzzle = daily ? nextDaily(todayPuzzles, daily.n) : null;
-  const [autoCount, setAutoCount] = useState(null);
-  useEffect(() => {
-    if (!won || !nextPuzzle || wonDismissed) return;
-    const deadline = Date.now() + 4000;
-    const iv = setInterval(() => setAutoCount(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))), 500);
-    const t = setTimeout(() => { setAutoCount(null); startChallenge(dailyDef(daily.dateKey, nextPuzzle)); }, 4000);
-    return () => { clearInterval(iv); clearTimeout(t); };
-  }, [won, nextPuzzle, wonDismissed, daily, startChallenge]);
+
+  const handleShareResult = () => {
+    if (!daily) return;
+    const currentPuzzle = todayPuzzles.find(p => p.n === daily.n) ?? {
+      ...daily,
+      startYear: challenge.startYear ?? bounds?.[0],
+      endYear: challenge.endYear ?? bounds?.[1],
+    };
+    const text = formatDailyShare(daily.dateKey, currentPuzzle, { bridgers: addedCount, ms: lastSolveMs });
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => setNotice("📋 Spoiler-free result copied to clipboard!"),
+        () => setNotice(text));
+    } else setNotice(text);
+  };
 
   const rangeStats = challengeRange ? computeCoverage(people, bounds, challengeRange) : null;
   const rangeFullyCovered = rangeStats ? rangeStats.gaps.length === 0 : false;
@@ -353,11 +391,19 @@ export default function App() {
 
     const anchor = challenge.anchor;
 
-    // challenge category enforcement (live SPARQL check against the entity)
-    if (challenge.mode && !(await checkCategory(item.id, challenge.mode))) {
-      setFetchingId(null);
-      setError(`✋ "${item.label}" doesn't match the ${CATEGORIES[challenge.mode].label} restriction of this challenge (${CATEGORIES[challenge.mode].description}).`);
-      setInputVal(""); return;
+    // challenge category enforcement (local WELL_KNOWN fast-path + live SPARQL)
+    if (challenge.mode) {
+      const catOk = await checkCategory(item.id, challenge.mode);
+      if (catOk === null) {
+        setFetchingId(null);
+        setError(`⚠️ Couldn't verify ${CATEGORIES[challenge.mode].label} right now (Wikidata is busy) — please try again.`);
+        setInputVal(""); return;
+      }
+      if (!catOk) {
+        setFetchingId(null);
+        setError(`✋ "${item.label}" doesn't match the ${CATEGORIES[challenge.mode].label} restriction of this challenge (${CATEGORIES[challenge.mode].description}).`);
+        setInputVal(""); return;
+      }
     }
 
     // gap-challenge enforcement: the person must touch the challenge range
@@ -417,19 +463,28 @@ export default function App() {
         }
       }
     }
-    const wonAfter = computeCoverage(withNew, bounds).gaps.length === 0 && withNew.length > (challenge.anchor ? 1 : 0) && !wonDismissed;
+    const wasCoveredBefore = computeCoverage(people, bounds).gaps.length === 0 && addedCount > 0;
+    const addedAfter = withNew.length - preloadedCount;
+    const coveredAfter = computeCoverage(withNew, bounds).gaps.length === 0 && addedAfter > 0;
 
-    // daily puzzle: submit the finished run to the local leaderboard (best only)
-    if (daily && wonAfter && !won) submitDaily(daily, withNew.length);
+    if (coveredAfter && !wasCoveredBefore) {
+      setWonDismissed(false);
+    }
+
+    // daily puzzle: submit the finished run (bridgers added) to the local leaderboard
+    if (daily && coveredAfter && !wasCoveredBefore) {
+      submitDaily(daily, addedAfter);
+    }
 
     // standard feature: persist fewest-people bests per challenge / gap range
     if (challenge) {
       let recs = records;
       let changed = false;
-      if (wonAfter && !won) {
-        const r = recordResult(recs, challenge.key, withNew.length);
+      if (coveredAfter && !wasCoveredBefore) {
+        const score = daily ? addedAfter : withNew.length;
+        const r = recordResult(recs, challenge.key, score);
         recs = r.records; changed = true;
-        if (r.isRecord) setNotice(`🏅 New record (${challenge.name}): ${withNew.length} people!`);
+        if (!daily && r.isRecord) setNotice(`🏅 New record (${challenge.name}): ${withNew.length} people!`);
         if (challenge.tutorial) {
           try { localStorage.setItem(TUTORIAL_DONE_KEY, "1"); } catch { /* private mode */ }
         }
@@ -448,7 +503,7 @@ export default function App() {
       if (changed) setRecords(recs);
     }
     setInputVal(""); inputRef.current?.focus();
-  }, [people, challenge, challengeRange, bounds, labs, opts, largestGap, won, wonDismissed, records, daily, submitDaily]);
+  }, [people, challenge, challengeRange, bounds, labs, opts, largestGap, addedCount, preloadedCount, records, daily, submitDaily]);
 
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && suggestions.length > 0) handleSelect(suggestions[0]);
@@ -465,11 +520,12 @@ export default function App() {
       if (undoRef.current.length > 50) undoRef.current.shift();
       setUndoDepth(d => d + 1);
     }
+    setWonDismissed(false);
     setPeople(prev => prev.filter(p => p.id !== id));
   };
 
   const backToMenu = () => {
-    if (people.length > (challenge?.anchor ? 1 : 0) && !window.confirm("Leave this challenge? Your progress is autosaved — you can continue from the home screen.")) return;
+    if (addedCount > 0 && !fullyCovered && !window.confirm("Leave this challenge? Your progress is autosaved — you can continue from the home screen.")) return;
     setScreen("start"); setChallenge(null); setPeople([]); setLoadError("");
   };
 
@@ -484,10 +540,12 @@ export default function App() {
         key: challenge.key, name: challenge.name, mode: challenge.mode,
         anchorId: challenge.anchorId, endId: challenge.endId, endYear: challenge.endYear,
         startYear: challenge.startYear, custom: challenge.custom, daily: challenge.daily,
+        par: challenge.par ?? undefined,
         tutorial: challenge.tutorial || undefined,
       },
       ids: people.filter(p => !isChallengePerson(p.id)).map(p => p.id),
     };
+    if (challenge.daily) payload.elapsedMs = currentDailyMs();
     if (challengeRange) payload.range = [Math.round(challengeRange[0]), Math.round(challengeRange[1])];
     // small progress summary so the home screen can show "continue: N people, X%"
     if (challenge.bounds) {
@@ -516,6 +574,7 @@ export default function App() {
         startYear: parsed.challenge.startYear ?? null,
         custom: !!parsed.challenge.custom,
         daily: parsed.challenge.daily ?? null,
+        par: parsed.challenge.par ?? parsed.challenge.daily?.par ?? null,
         tutorial: !!parsed.challenge.tutorial,
       };
       if (Array.isArray(parsed.range) && parsed.range.length === 2) {
@@ -526,7 +585,7 @@ export default function App() {
       def = { key: "classic", name: "The Classic", mode: null, anchorId: "Q913", endId: null, endYear: null, custom: false };
     }
     if (!def.anchorId && def.startYear == null) throw new Error("No starting person or year range.");
-    return { def, ids: parsed.ids, restoreRange };
+    return { def, ids: parsed.ids, restoreRange, restoreElapsedMs: Number(parsed.elapsedMs) || 0 };
   };
 
   const handleSave = () => {
@@ -553,8 +612,8 @@ export default function App() {
     if (!saved) return;
     setLoadError("");
     try {
-      const { def, ids, restoreRange } = defFromPayload(saved);
-      startChallenge(def, ids, restoreRange).then(ok => {
+      const { def, ids, restoreRange, restoreElapsedMs } = defFromPayload(saved);
+      startChallenge(def, ids, restoreRange, restoreElapsedMs).then(ok => {
         if (ok) setNotice("👋 Continued your saved game.");
       });
     } catch (err) {
@@ -562,7 +621,9 @@ export default function App() {
     }
   }, [startChallenge]);
 
-  // restore the autosaved game on open (a #c= share link takes priority)
+  // restore the autosaved game on open (a #c= share link takes priority).
+  // Skip auto-restoring completed dailies or dailies from a previous date so
+  // returning on a new day lands cleanly on today's fresh puzzles.
   const autosaveRestoredRef = useRef(false);
   useEffect(() => {
     if (autosaveRestoredRef.current) return;
@@ -570,10 +631,14 @@ export default function App() {
     autosaveRestoredRef.current = true;
     const saved = loadAutosave();
     if (!saved) return;
+    if (saved.challenge?.daily) {
+      if (saved.challenge.daily.dateKey !== dateKeyOf()) return;
+      if (saved.progress?.coverPct === "100.0") return;
+    }
     const t = setTimeout(() => {
       try {
-        const { def, ids, restoreRange } = defFromPayload(saved);
-        startChallenge(def, ids, restoreRange).then(ok => {
+        const { def, ids, restoreRange, restoreElapsedMs } = defFromPayload(saved);
+        startChallenge(def, ids, restoreRange, restoreElapsedMs).then(ok => {
           if (ok) setNotice("👋 Continued your saved game.");
         });
       } catch { /* bad autosave — ignore */ }
@@ -586,13 +651,8 @@ export default function App() {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const { def, ids, restoreRange } = defFromPayload(parsed);
-      const preloaded = await startChallenge(def, ids, restoreRange);
-      // a loaded daily that is already fully covered counts as a finished run
-      if (def.daily && Array.isArray(preloaded) && preloaded.length > (def.anchorId ? 1 : 0) &&
-          def.startYear != null && computeCoverage(preloaded, [def.startYear, def.endYear]).gaps.length === 0) {
-        submitDaily(def.daily, preloaded.length);
-      }
+      const { def, ids, restoreRange, restoreElapsedMs } = defFromPayload(parsed);
+      await startChallenge(def, ids, restoreRange, restoreElapsedMs);
     } catch (err) {
       setLoadError("Failed to load file: " + err.message);
       setStarting(false);
@@ -646,22 +706,40 @@ export default function App() {
     else if (key === "clearSave") { clearAutosave(); setNotice("🗑 Saved game forgotten — reopening the page starts fresh."); }
   };
 
+  const handleUpdateName = (newName) => {
+    const clean = setPlayerName(newName);
+    setPlayerDisplayName(clean);
+  };
+
+  const leaderboardModal = boardForModal && (
+    <Leaderboard
+      T={T} mobile={mobile} dateKey={boardForModal.dateKey} n={boardForModal.n}
+      board={board} highlightId={lastResultId}
+      playerName={playerDisplayName} onUpdateName={handleUpdateName}
+      onClose={() => setBoardForModal(null)}
+    />
+  );
+
   // ------------------------------------------------------------ start screen
   if (screen === "start" || !challenge) {
     // read the autosave here (read-only) so the home screen can offer "continue"
     const savedGame = loadAutosave();
     return (
-      <StartScreen
-        T={T} dark={dark} setDark={setDark} mobile={mobile}
-        onStart={(def) => startChallenge(def)}
-        onContinue={continueSavedGame}
-        continueGame={savedGame}
-        onLoadFile={loadFile}
-        loadError={loadError}
-        busy={starting || loadingFile}
-        records={records}
-        board={board}
-      />
+      <>
+        <StartScreen
+          T={T} dark={dark} setDark={setDark} mobile={mobile}
+          onStart={(def) => startChallenge(def)}
+          onContinue={continueSavedGame}
+          continueGame={savedGame}
+          onLoadFile={loadFile}
+          onOpenBoard={(dk) => setBoardForModal({ dateKey: dk, n: 1 })}
+          loadError={loadError}
+          busy={starting || loadingFile}
+          records={records}
+          board={board}
+        />
+        {leaderboardModal}
+      </>
     );
   }
 
@@ -682,7 +760,7 @@ export default function App() {
                   ? <>{challenge.anchor.label} ({yearLabel(bounds[0])}) → {challenge.end ? `${challenge.end.label} (${yearLabel(bounds[1])})` : `present (${yearLabel(bounds[1])})`}</>
                   : <>{yearLabel(bounds[0])} → {yearLabel(bounds[1])}</>}
                 {challenge.mode && <> · <strong style={{ color: T.accent }}>{CATEGORIES[challenge.mode].label}</strong> only</>}
-                {challenge.daily && <> · 📅 {challenge.daily.dateKey} · puzzle #{challenge.daily.n}/3</>}
+                {challenge.daily && <> · 📅 {challenge.daily.dateKey} · #{challenge.daily.n}/2</>}
                 {" · "}
                 <a href="https://0rwx.com/" target="_blank" rel="noreferrer" title="0rwx AI usage label: AI made — I curate" style={{ color: T.faint, textDecoration: "none" }}>AI:X</a>
               </div>
@@ -711,9 +789,16 @@ export default function App() {
               {fullyCovered
                 ? <span style={{ color: "#5bb86a", fontWeight: 700 }}>fully covered 🎉</span>
                 : <>{gaps.length} {gaps.length === 1 ? "gap" : "gaps"} left{largestGap && <> — biggest {Math.round(largestGap[1] - largestGap[0])}y ({yearLabel(Math.round(largestGap[0]))}–{yearLabel(Math.round(largestGap[1]))})</>}</>}
-              {" · "}{people.length} {people.length === 1 ? "person" : "people"}
+              {" · "}
+              {challenge.daily
+                ? <>{addedCount} {addedCount === 1 ? "bridger" : "bridgers"}</>
+                : <>{people.length} {people.length === 1 ? "person" : "people"}</>}
             </span>
-            {par && <span style={{ fontSize: 10, color: T.faint, border: `1px solid ${T.border2}`, borderRadius: 8, padding: "1px 6px" }} title="Approximate minimum people for this challenge (labs)">par {par}</span>}
+            {(challenge.par ?? par) && (
+              <span style={{ fontSize: 10, color: T.accent, background: T.accentBg, border: `1px solid ${T.accentBorder}`, borderRadius: 8, padding: "1px 7px", fontWeight: 700 }} title="Optimal number of bridgers from the well-known table">
+                par {challenge.par ?? par}
+              </span>
+            )}
             {labs.budget && opts.budget > 0 && <span style={{ fontSize: 10, color: T.muted, border: `1px solid ${T.border2}`, borderRadius: 8, padding: "1px 6px" }} title="Budget cap (labs)">{people.length}/{opts.budget} 👥</span>}
             {labs.gapChain && chain > 0 && <span style={{ fontSize: 10, fontWeight: 700, color: T.accent, border: `1px solid ${T.accentBorder}`, borderRadius: 8, padding: "1px 6px" }} title="Consecutive gaps bridged (labs)">⛓ chain ×{chain}</span>}
             {labs.gapChallenge && gaps.length > 0 && !fullyCovered && !labs.mysteryGaps && largestGap && (
@@ -856,47 +941,76 @@ export default function App() {
             </div>
           )}
 
-          {won && (
-            <div style={{ background: T.win, border: `1px solid ${T.winBorder}`, borderRadius: 12, padding: "16px 20px", textAlign: "center", marginBottom: 16 }}>
-              <div style={{ fontSize: 28, marginBottom: 6 }}>🎉</div>
-              <div style={{ fontSize: 18, fontWeight: 700, color: "#5bb86a" }}>{challenge.name} covered!</div>
-              <div style={{ color: T.muted, fontSize: 13, marginTop: 4 }}>
-                Covered {yearLabel(bounds[0])}–{yearLabel(bounds[1])} with <strong style={{ color: T.text }}>{people.length} people</strong>.
-                {people.length <= 6 && " Incredible!"}
-                {people.length > 6 && people.length <= 12 && " Great job!"}
-                {people.length > 12 && " Can you do it with fewer?"}
-              </div>
-              {(par || records[challenge.key] !== undefined || (labs.budget && opts.budget > 0)) && (
-                <div style={{ fontSize: 12, marginTop: 4, color: T.muted }}>
-                  {par && <span style={{ marginRight: 10 }}>{medalFor(people.length, par)} par {par} · you: {people.length}</span>}
-                  {records[challenge.key] !== undefined && <span style={{ marginRight: 10 }}>🏅 your best: {records[challenge.key]}</span>}
-                  {labs.budget && opts.budget > 0 && <span>{people.length <= opts.budget ? "🏆 within budget" : "over budget"} ({opts.budget})</span>}
+          {won && (() => {
+            const dMedal = challenge.daily ? dailyMedal(addedCount, challenge.par) : null;
+            return (
+              <div style={{ background: T.win, border: `1px solid ${T.winBorder}`, borderRadius: 12, padding: "16px 20px", textAlign: "center", marginBottom: 16 }}>
+                <div style={{ fontSize: 28, marginBottom: 6 }}>{dMedal ? dMedal.icon : "🎉"}</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: "#5bb86a" }}>{challenge.name} covered!</div>
+                <div style={{ color: T.muted, fontSize: 13, marginTop: 4 }}>
+                  {challenge.daily ? (
+                    <>
+                      Bridged with <strong style={{ color: T.text }}>{addedCount} {addedCount === 1 ? "bridger" : "bridgers"}</strong>
+                      {challenge.par != null && <> (par {challenge.par})</>}
+                      {lastSolveMs != null && <> in {fmtMs(lastSolveMs)}</>}.
+                      {challenge.par != null && addedCount <= challenge.par && " Spot on par!"}
+                      {challenge.par != null && addedCount === challenge.par + 1 && " So close — can you shave 1 off to hit par?"}
+                      {challenge.par != null && addedCount > challenge.par + 1 && " Try removing someone to optimize toward par!"}
+                    </>
+                  ) : (
+                    <>
+                      Covered {yearLabel(bounds[0])}–{yearLabel(bounds[1])} with <strong style={{ color: T.text }}>{people.length} people</strong>.
+                      {people.length <= 6 && " Incredible!"}
+                      {people.length > 6 && people.length <= 12 && " Great job!"}
+                      {people.length > 12 && " Can you do it with fewer?"}
+                    </>
+                  )}
                 </div>
-              )}
-              {challenge.tutorial && (
-                <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>🎓 Tutorial complete — pick any challenge below!</div>
-              )}
-              {nextPuzzle && (
-                <button onClick={() => startChallenge(dailyDef(daily.dateKey, nextPuzzle))}
-                  style={{ marginTop: 10, padding: "8px 20px", background: "#5bb86a", border: "none", borderRadius: 6, color: "#0f1117", fontWeight: 800, cursor: "pointer", fontSize: 14, ...(mobile ? { display: "block", width: "100%" } : {}) }}>
-                  ▶ Next puzzle #{nextPuzzle.n}: {nextPuzzle.anchorLabel} → {nextPuzzle.endLabel} (auto in {autoCount ?? 4}s)
-                </button>
-              )}
-              {challenge.daily && !nextPuzzle && (
-                <button onClick={() => setBoardForModal(challenge.daily)}
-                  style={{ marginTop: 10, padding: "7px 18px", background: T.accentBg, border: `1px solid ${T.accentBorder}`, borderRadius: 6, color: T.accent, fontWeight: 700, cursor: "pointer", fontSize: 13, ...(mobile ? { display: "block", width: "100%" } : {}) }}>
-                  🏆 Leaderboard — all 3 done!
-                </button>
-              )}
-              {!nextPuzzle && (
-                <button onClick={() => setWonDismissed(true)} style={{ marginTop: 10, padding: "7px 18px", background: "#5bb86a", border: "none", borderRadius: 6, color: "#0f1117", fontWeight: 700, cursor: "pointer", fontSize: 13, ...(mobile ? { display: "block", width: "100%" } : {}) }}>Keep playing</button>
-              )}
-              {nextPuzzle && (
-                <button onClick={() => setWonDismissed(true)} style={{ marginTop: 10, marginLeft: mobile ? 0 : 6, padding: "7px 18px", background: "transparent", border: `1px solid ${T.winBorder}`, borderRadius: 6, color: T.text, cursor: "pointer", fontSize: 13, ...(mobile ? { display: "block", width: "100%" } : {}) }}>Stay here</button>
-              )}
-              <button onClick={backToMenu} style={{ marginTop: 10, marginLeft: mobile ? 0 : 6, padding: "7px 18px", background: "transparent", border: `1px solid ${T.winBorder}`, borderRadius: 6, color: T.text, cursor: "pointer", fontSize: 13, ...(mobile ? { display: "block", width: "100%" } : {}) }}>New challenge</button>
-            </div>
-          )}
+                {(par || records[challenge.key] !== undefined || (labs.budget && opts.budget > 0)) && (
+                  <div style={{ fontSize: 12, marginTop: 4, color: T.muted }}>
+                    {par && !challenge.daily && <span style={{ marginRight: 10 }}>{medalFor(people.length, par)} par {par} · you: {people.length}</span>}
+                    {records[challenge.key] !== undefined && (
+                      <span style={{ marginRight: 10 }}>
+                        🏅 your best: {records[challenge.key]} {challenge.daily ? (records[challenge.key] === 1 ? "bridger" : "bridgers") : "people"}
+                      </span>
+                    )}
+                    {labs.budget && opts.budget > 0 && <span>{people.length <= opts.budget ? "🏆 within budget" : "over budget"} ({opts.budget})</span>}
+                  </div>
+                )}
+                {challenge.tutorial && (
+                  <div style={{ fontSize: 13, color: T.muted, marginTop: 4 }}>🎓 Tutorial complete — pick any challenge below!</div>
+                )}
+                <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap", marginTop: 12 }}>
+                  {nextPuzzle && (
+                    <button onClick={() => startChallenge(dailyDef(daily.dateKey, nextPuzzle))}
+                      style={{ padding: "8px 20px", background: "#5bb86a", border: "none", borderRadius: 6, color: "#0f1117", fontWeight: 800, cursor: "pointer", fontSize: 14, ...(mobile ? { width: "100%" } : {}) }}>
+                      ▶ Next: {nextPuzzle.icon} {nextPuzzle.theme}
+                    </button>
+                  )}
+                  {challenge.daily && (
+                    <button onClick={handleShareResult}
+                      style={{ padding: "7px 16px", background: T.accentBg, border: `1px solid ${T.accentBorder}`, borderRadius: 6, color: T.accent, fontWeight: 700, cursor: "pointer", fontSize: 13, ...(mobile ? { width: "100%" } : {}) }}>
+                      📋 Share result
+                    </button>
+                  )}
+                  {challenge.daily && !nextPuzzle && (
+                    <button onClick={() => setBoardForModal(challenge.daily)}
+                      style={{ padding: "7px 16px", background: T.accentBg, border: `1px solid ${T.accentBorder}`, borderRadius: 6, color: T.accent, fontWeight: 700, cursor: "pointer", fontSize: 13, ...(mobile ? { width: "100%" } : {}) }}>
+                      🏆 Daily board
+                    </button>
+                  )}
+                  <button onClick={() => setWonDismissed(true)}
+                    style={{ padding: "7px 16px", background: "transparent", border: `1px solid ${T.winBorder}`, borderRadius: 6, color: T.text, cursor: "pointer", fontSize: 13, ...(mobile ? { width: "100%" } : {}) }}>
+                    {challenge.daily ? "Optimize / stay" : "Keep playing"}
+                  </button>
+                  <button onClick={backToMenu}
+                    style={{ padding: "7px 16px", background: "transparent", border: `1px solid ${T.winBorder}`, borderRadius: 6, color: T.text, cursor: "pointer", fontSize: 13, ...(mobile ? { width: "100%" } : {}) }}>
+                    Home
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {challengeRange && rangeFullyCovered && !fullyCovered && (
             <div style={{ background: T.win, border: `1px solid ${T.winBorder}`, borderRadius: 12, padding: "12px 20px", textAlign: "center", marginBottom: 16 }}>
@@ -961,13 +1075,7 @@ export default function App() {
         <PersonCard person={selectedPerson} allPeople={people} onClose={() => setSelectedPerson(null)} onSelectPerson={p => setSelectedPerson(p)} marginal={marginal[selectedPerson.id] ?? null} mobile={mobile} T={T} />
       )}
 
-      {boardForModal && (
-        <Leaderboard
-          T={T} mobile={mobile} dateKey={boardForModal.dateKey} n={boardForModal.n}
-          entries={boardFor(board, boardForModal.dateKey, boardForModal.n)} highlightId={lastResultId}
-          onClose={() => setBoardForModal(null)}
-        />
-      )}
+      {leaderboardModal}
     </div>
   );
 }

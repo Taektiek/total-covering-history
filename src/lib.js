@@ -1,4 +1,7 @@
 // Shared constants, theme, utilities and Wikidata/Wikipedia access.
+import { WELL_KNOWN } from "./data/wellknown.js";
+
+const WELL_KNOWN_BY_ID = new Map(WELL_KNOWN.map(p => [p.id, p]));
 
 export const PRESENT = new Date().getFullYear();
 export const MIN_SPAN = 20; // most you can zoom in, in years
@@ -264,21 +267,81 @@ export async function fetchPersonDetails(qid) {
   } catch { return fallback; }
 }
 
+// Batched Wikipedia thumbnails for many QIDs (2 HTTP calls total instead of 3*N).
+// Returns { qid: { wikiTitle, image } }.
+const thumbCache = new Map();
+export async function fetchPeopleThumbnails(ids) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  const out = {};
+  const missing = [];
+  for (const id of unique) {
+    if (thumbCache.has(id)) out[id] = thumbCache.get(id);
+    else missing.push(id);
+  }
+  if (!missing.length) return out;
+  const titles = await fetchWikiTitles(missing);
+  const titleToQids = new Map();
+  for (const qid of missing) {
+    const t = titles[qid];
+    if (!t) {
+      const v = { wikiTitle: null, image: null };
+      thumbCache.set(qid, v);
+      out[qid] = v;
+      continue;
+    }
+    if (!titleToQids.has(t)) titleToQids.set(t, []);
+    titleToQids.get(t).push(qid);
+  }
+  const allTitles = [...titleToQids.keys()];
+  for (let i = 0; i < allTitles.length; i += 40) {
+    const batch = allTitles.slice(i, i + 40);
+    try {
+      const res = await fetch(`https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(batch.join("|"))}&prop=pageimages&piprop=thumbnail&pithumbsize=120&format=json&origin=*`);
+      const data = await res.json();
+      const norm = new Map();
+      for (const n of data.query?.normalized || []) norm.set(n.to, n.from);
+      for (const page of Object.values(data.query?.pages || {})) {
+        const orig = norm.get(page.title) || page.title;
+        const qids = titleToQids.get(orig) || titleToQids.get(page.title) || [];
+        const v = { wikiTitle: page.title || orig, image: page.thumbnail?.source || null };
+        for (const qid of qids) {
+          thumbCache.set(qid, v);
+          out[qid] = v;
+        }
+      }
+    } catch { /* best-effort */ }
+  }
+  for (const qid of missing) {
+    if (!out[qid]) {
+      const v = { wikiTitle: titles[qid] || null, image: null };
+      thumbCache.set(qid, v);
+      out[qid] = v;
+    }
+  }
+  return out;
+}
+
 const categoryCache = new Map();
 
-// Check a person against the active challenge category via the Wikidata
-// SPARQL endpoint. Results are cached per person+category.
+// Check a person against the active challenge category.
+// Uses WELL_KNOWN locally as an instant fast-path, falling back to Wikidata
+// SPARQL. Returns true (matches), false (does not match), or null (network error).
 export async function checkCategory(qid, mode) {
+  const local = WELL_KNOWN_BY_ID.get(qid);
+  if (local && Array.isArray(local.cats)) {
+    return local.cats.includes(mode);
+  }
   const key = `${qid}|${mode}`;
   if (categoryCache.has(key)) return categoryCache.get(key);
   const query = `ASK { wd:${qid} ${CATEGORIES[mode].pattern} }`;
   try {
     const res = await fetch(`https://query.wikidata.org/sparql?format=json&origin=*&query=${encodeURIComponent(query)}`);
+    if (!res.ok) return null;
     const data = await res.json();
     const ok = data?.boolean === true;
     categoryCache.set(key, ok);
     return ok;
   } catch {
-    return false;
+    return null;
   }
 }
