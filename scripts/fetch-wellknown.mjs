@@ -31,7 +31,9 @@
  *   - everything is cached under scripts/cache-wellknown/ (gitignored), so
  *     re-runs resume where they left off
  */
-import { mkdir, readFile, writeFile, appendFile } from "node:fs/promises";
+import { mkdir, writeFile, appendFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import readline from "node:readline";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -84,11 +86,13 @@ const SKIP_SCAN = !!process.env.SKIP_SCAN;
 // fast, and enough to capture the famous people those holes are missing.
 const HOLE_SL = Number(process.env.HOLE_SL || 0);
 
-// per-era notability threshold
+// per-era notability threshold — tuned so modern decades don't hit LIMIT 600
+// and split endlessly while still capturing far more people than MAX_TOTAL.
 function slThreshold(birthYear) {
   if (birthYear < 1500) return 12;
-  if (birthYear < 1800) return 20;
-  return 30;
+  if (birthYear < 1800) return 22;
+  if (birthYear < 1900) return 38;
+  return 55;
 }
 
 // window width (years) per birth era: sparse eras get wide windows, dense
@@ -129,20 +133,26 @@ function yearOf(dt) {
   return m ? parseInt(m[1], 10) : null;
 }
 
-// Mirror src/lib.js extractYear exactly: the first claim with a time value
-// wins ("+1969-…" → 1969, "-0470-…" → -470). SPARQL literals shift BC years by
-// 1-2 vs the API time values, so the file must take years from the API claims
-// (the same source the app uses) to stay consistent with it.
+// Extract year from Wikidata API claims, preferring preferred-rank statements
+// with year-or-better precision (precision >= 9) and skipping deprecated ones.
+// Avoiding century-precision dates (precision < 9, e.g. "+0300" = 3rd century)
+// prevents impossible negative lifespans like birth=300, death=257.
 function apiYear(claims, prop) {
-  for (const v of (claims?.[prop] || [])) {
-    const tv = v.mainsnak?.datavalue?.value?.time;
-    if (tv) {
-      const m = /^[+-]?(\d+)-/.exec(tv);
-      if (m) {
-        let y = parseInt(m[1], 10);
-        if (tv.startsWith("-")) y = -y;
-        return y;
-      }
+  const list = (claims?.[prop] || []).filter(v => v.rank !== "deprecated");
+  const ordered = [
+    ...list.filter(v => v.rank === "preferred"),
+    ...list.filter(v => v.rank !== "preferred"),
+  ];
+  for (const v of ordered) {
+    const val = v.mainsnak?.datavalue?.value;
+    const tv = val?.time;
+    const prec = val?.precision ?? 9;
+    if (!tv || prec < 9) continue;
+    const m = /^[+-]?(\d+)-/.exec(tv);
+    if (m) {
+      let y = parseInt(m[1], 10);
+      if (tv.startsWith("-")) y = -y;
+      return y;
     }
   }
   return null;
@@ -187,13 +197,18 @@ async function sparql(query, what, opts = {}) {
 
 // ---------------------------------------------------------------- cache
 
-// Stream-parse a jsonl cache: one record at a time, skipping corrupt lines
-// (two processes may append concurrently). Holding the whole file parsed OOMs
-// on the entity cache (~250MB raw).
+// Stream-parse a jsonl cache line-by-line, skipping corrupt lines.
 async function* readJsonl(file) {
-  let txt;
-  try { txt = await readFile(file, "utf8"); } catch { return; }
-  for (const line of txt.split("\n")) {
+  let rl;
+  try {
+    const stream = createReadStream(file, { encoding: "utf8" });
+    await new Promise((resolve, reject) => {
+      stream.once("open", resolve);
+      stream.once("error", reject);
+    });
+    rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  } catch { return; }
+  for await (const line of rl) {
     if (!line.trim()) continue;
     try { yield JSON.parse(line); } catch { /* skip corrupt line */ }
   }
@@ -297,21 +312,28 @@ function truthyEntityIds(claims, prop) {
   return out;
 }
 
-async function fetchEntities(qids, done) {
+async function fetchEntities(qids, refresh = false) {
   const file = path.join(CACHE_DIR, "entities.jsonl");
   const out = new Map();
-  const todo = [];
-  for (let i = 0; i < qids.length; i += 50) {
-    const batch = qids.slice(i, i + 50);
-    const key = batch.join("|");
-    if (done.has(key)) continue;
-    todo.push({ batch, key });
+  const wanted = new Set(qids);
+  if (!refresh) {
+    for await (const rec of readJsonl(file)) {
+      for (const [qid, ent] of Object.entries(rec.entities || {})) {
+        if (wanted.has(qid) && !out.has(qid)) out.set(qid, ent);
+      }
+    }
   }
-  log(`entities: ${todo.length} batches of <=50 to fetch (${qids.length - todo.length} already cached)`);
+  const missing = qids.filter(q => !out.has(q));
+  const todo = [];
+  for (let i = 0; i < missing.length; i += 50) {
+    const batch = missing.slice(i, i + 50);
+    todo.push({ batch, key: batch.join("|") });
+  }
+  log(`entities: ${todo.length} batches of <=50 to fetch (${out.size} already cached, ${missing.length} missing)`);
   for (const { batch, key } of todo) {
     const params = new URLSearchParams({
       action: "wbgetentities",
-      ids: batch.join("|"),
+      ids: key,
       props: "labels|claims",
       languages: "en",
       format: "json",
@@ -319,15 +341,8 @@ async function fetchEntities(qids, done) {
     });
     const data = await fetchJson(`${WDAPI}?${params}`, { what: `wbgetentities ${batch[0]}..${batch[batch.length - 1]}` });
     await appendJsonl(file, { ids: key, entities: data.entities });
-    done.add(key);
     for (const [qid, ent] of Object.entries(data.entities || {})) out.set(qid, ent);
     await sleep(400);
-  }
-  // load cached batches for the ones we skipped — only keep selected qids so
-  // the entity cache (hundreds of MB) doesn't have to fit in memory whole
-  const wanted = new Set(qids);
-  for await (const rec of readJsonl(file)) {
-    for (const [qid, ent] of Object.entries(rec.entities || {})) if (wanted.has(qid) && !out.has(qid)) out.set(qid, ent);
   }
   return out;
 }
@@ -378,31 +393,48 @@ function eraOf(birth) {
   return "ancient";
 }
 
-// keep the most notable people per era, at least MIN_PER_ERA each, at most
-// MAX_TOTAL overall, so the generated file stays diverse but app-sized
+// Temporal-slice key so downsampling preserves uniform coverage across every
+// generation (preventing dense modern decades from crowding out earlier ones).
+function sliceKey(birth) {
+  if (birth < -500) return `bc:${Math.floor(birth / 250) * 250}`;
+  if (birth < 1000) return `mid:${Math.floor(birth / 50) * 50}`;
+  return `mod:${Math.floor(birth / 25) * 25}`;
+}
+
+function sliceFloor(key) {
+  if (key.startsWith("mod:")) return 55;
+  if (key.startsWith("mid:")) return 28;
+  return 18;
+}
+
+// Keep the most notable people per temporal slice, guaranteeing a floor per
+// slice so every 25-year window from 1000..present stays densely populated.
 function downsample(people) {
-  const buckets = new Map(ERAS.map(([n]) => [n, []]));
-  for (const [qid, p] of people) buckets.get(eraOf(p.birth)).push([qid, p]);
   const total = people.size;
-  if (total <= MAX_TOTAL) return new Map([...people].sort((a, b) => b[1].sl - a[1].sl || (a[0] < b[0] ? -1 : 1)));
-  const counts = Object.fromEntries([...buckets].map(([n, arr]) => [n, arr.length]));
-  // allocate MAX_TOTAL slots proportionally, guaranteeing MIN_PER_ERA each
-  const alloc = {};
-  let remaining = MAX_TOTAL - ERAS.length * MIN_PER_ERA;
-  const pool = total - ERAS.length * MIN_PER_ERA;
-  for (const [name] of ERAS) alloc[name] = MIN_PER_ERA + Math.floor((remaining * Math.max(0, counts[name] - MIN_PER_ERA)) / Math.max(1, pool));
-  let sum = Object.values(alloc).reduce((a, b) => a + b, 0);
-  while (sum > MAX_TOTAL) {
-    const biggest = Object.entries(alloc).sort((a, b) => b[1] - a[1])[0][0];
-    if (alloc[biggest] <= MIN_PER_ERA) break;
-    alloc[biggest]--; sum--;
+  if (total <= MAX_TOTAL) {
+    return new Map([...people].sort((a, b) => b[1].sl - a[1].sl || (a[0] < b[0] ? -1 : 1)));
+  }
+  const buckets = new Map();
+  for (const [qid, p] of people) {
+    const k = sliceKey(p.birth);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push([qid, p]);
   }
   const kept = new Map();
-  for (const [name, arr] of buckets) {
+  const overflow = [];
+  for (const [k, arr] of buckets) {
     arr.sort((a, b) => b[1].sl - a[1].sl || (a[0] < b[0] ? -1 : 1));
-    for (const [qid, p] of arr.slice(0, alloc[name])) kept.set(qid, p);
+    const take = Math.min(arr.length, sliceFloor(k));
+    for (let i = 0; i < take; i++) kept.set(arr[i][0], arr[i][1]);
+    for (let i = take; i < arr.length; i++) overflow.push(arr[i]);
   }
-  log(`downsampled ${total} -> ${kept.size} (per-era alloc: ${ERAS.map(([n]) => `${n}=${alloc[n]}`).join(" ")})`);
+  // Fill remaining budget up to MAX_TOTAL by global notability
+  overflow.sort((a, b) => b[1].sl - a[1].sl || (a[0] < b[0] ? -1 : 1));
+  for (const [qid, p] of overflow) {
+    if (kept.size >= MAX_TOTAL) break;
+    kept.set(qid, p);
+  }
+  log(`downsampled ${total} -> ${kept.size} across ${buckets.size} time slices`);
   return kept;
 }
 
@@ -417,29 +449,34 @@ async function main() {
 
   // ---- phase 1: cached window scans
   const doneWindows = new Set();
-  const splitMap = new Map(); // key -> [w0,w1] for records that were split
+  const fetchedByRange = new Map(); // "w0:w1" -> min sl that succeeded without split
+  const splitRanges = new Set();    // "w0:w1" that were split at any sl
   const people = new Map();
   for (const rec of REFRESH ? [] : await loadJsonl(windowsFile)) {
     const key = `${rec.w[0]}:${rec.w[1]}:${rec.sl}`;
+    const rkey = `${rec.w[0]}:${rec.w[1]}`;
     doneWindows.add(key);
-    if (rec.split) splitMap.set(key, rec.w);
-    if (rec.rows) ingestRows(rec.rows, people);
+    if (rec.split) splitRanges.add(rkey);
+    if (rec.rows) {
+      ingestRows(rec.rows, people);
+      const prev = fetchedByRange.get(rkey);
+      if (prev === undefined || rec.sl < prev) fetchedByRange.set(rkey, rec.sl);
+    }
   }
   log(`cache: ${people.size} people from ${doneWindows.size} window records`);
   // Walk the plan plus any recorded splits to find leaf windows not yet
-  // cached (fixes resume: children of split windows are re-queued, not lost).
+  // cached (reusing any cached window fetched at <= target sl).
   const collectMissing = (w0, w1, sl, out) => {
-    const key = `${w0}:${w1}:${sl}`;
-    if (doneWindows.has(key)) {
-      if (splitMap.has(key) && w1 - w0 > 1) {
-        const mid = w0 + Math.floor((w1 - w0) / 2);
-        collectMissing(w0, mid, sl, out);
-        collectMissing(mid, w1, sl, out);
-      }
+    const rkey = `${w0}:${w1}`;
+    const targetSl = HOLE_SL > 0 ? Math.max(sl, HOLE_SL) : sl;
+    const cachedSl = fetchedByRange.get(rkey);
+    if (cachedSl !== undefined && cachedSl <= targetSl) return;
+    if (splitRanges.has(rkey) && w1 - w0 > 1) {
+      const mid = w0 + Math.floor((w1 - w0) / 2);
+      collectMissing(w0, mid, sl, out);
+      collectMissing(mid, w1, sl, out);
       return;
     }
-    // a hole filled at the raised HOLE_SL threshold counts as done too
-    if (HOLE_SL > 0 && doneWindows.has(`${w0}:${w1}:${Math.max(sl, HOLE_SL)}`)) return;
     out.push([w0, w1, null]);
   };
   let queue = [];
@@ -479,12 +516,15 @@ async function main() {
   const qids = [...selected.keys()];
 
   // ---- phase 2: labels + claims (sex, occupations) for selected people only
-  const doneEntities = REFRESH ? new Set() : await loadJsonlKeys(entitiesFile, r => r.ids);
-  const entities = await fetchEntities(qids, doneEntities);
+  const entities = await fetchEntities(qids, REFRESH);
 
   const entries = [];
   const occs = new Set();
   let noLabel = 0;
+  let badDates = 0;
+  let excluded = 0;
+  const PRESENT_YEAR = new Date().getFullYear();
+  const EXCLUDED_OCCS = new Set(["Q484188"]); // serial killer
   for (const qid of qids) {
     const ent = entities.get(qid);
     const label = ent?.labels?.en?.value;
@@ -495,22 +535,32 @@ async function main() {
     const p = selected.get(qid);
     const sex = ent ? truthyEntityIds(ent.claims, "P21") : new Set();
     const occSet = ent ? truthyEntityIds(ent.claims, "P106") : new Set();
-    for (const o of occSet) occs.add(o);
-    // years from the API claims (same source & parsing as the app), so the
-    // file is consistent with what the app shows for the same person
+    if ([...occSet].some(o => EXCLUDED_OCCS.has(o))) {
+      excluded++;
+      continue;
+    }
+    // years from the API claims (same source & parsing as the app), requiring
+    // year-level precision so century-rounded dates never corrupt lifespans.
     const bYear = ent ? apiYear(ent.claims, "P569") : null;
     const dYear = ent ? apiYear(ent.claims, "P570") : null;
+    const birth = bYear ?? p.birth;
+    const death = ent ? dYear : p.death; // no P570 claim -> null = still alive
+    // Build-time hygiene: drop impossible lifespans and "still alive" pre-1910 people
+    if (birth === null) { badDates++; continue; }
+    if (death !== null && (death < birth || death - birth > 120)) { badDates++; continue; }
+    if (death === null && birth < PRESENT_YEAR - 115) { badDates++; continue; }
+    for (const o of occSet) occs.add(o);
     entries.push({
       id: qid,
       label,
-      birth: ent ? (bYear ?? p.birth) : p.birth,
-      death: ent ? dYear : p.death, // no P570 claim -> null = still alive
+      birth,
+      death,
       sl: p.sl,
       _sex: sex,
       _occs: occSet,
     });
   }
-  log(`phase 2 done: ${entries.length} entries with en label (${noLabel} dropped, no en label), ${occs.size} distinct occupations`);
+  log(`phase 2 done: ${entries.length} entries kept (${noLabel} no en label, ${badDates} bad dates, ${excluded} excluded), ${occs.size} distinct occupations`);
 
   // ---- phase 3: resolve occupation -> category roots in chunks
   const doneOcc = REFRESH ? new Set() : await loadJsonlKeys(occancFile, r => r.occs);
