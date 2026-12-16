@@ -54,6 +54,11 @@ export default function App() {
   const [screen, setScreen] = useState("start"); // "start" | "game"
   const [dark, setDark] = useState(false);
   const T = dark ? DARK : LIGHT;
+  useEffect(() => {
+    document.documentElement.style.background = T.bg;
+    document.body.style.background = T.bg;
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  }, [dark, T.bg]);
   const mobile = useIsMobile();
   const [menuOpen, setMenuOpen] = useState(false); // mobile ☰ menu
 
