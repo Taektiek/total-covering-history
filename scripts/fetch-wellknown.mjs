@@ -219,13 +219,6 @@ async function loadJsonl(file) {
   return out;
 }
 
-// Only the key of each record is needed for cache-hit detection — stream it.
-async function loadJsonlKeys(file, keyFn) {
-  const out = new Set();
-  for await (const rec of readJsonl(file)) { const k = keyFn(rec); if (k) out.add(k); }
-  return out;
-}
-
 // serialize cache writes so parallel workers can't interleave lines
 let writeLock = Promise.resolve();
 async function appendJsonl(file, rec) {
@@ -355,28 +348,30 @@ const OCCANC_QUERY = occs => `SELECT DISTINCT ?occ ?root WHERE {
   FILTER(?root IN (wd:Q901, wd:Q4964182, wd:Q483501, wd:Q3391743, wd:Q36180, wd:Q116))
 }`;
 
-async function fetchOccAncestors(occs, done) {
+async function fetchOccAncestors(occs, refresh = false) {
   const file = path.join(CACHE_DIR, "occanc.jsonl");
   const roots = new Map(); // occ -> Set(root)
-  for (const rec of await loadJsonl(file)) {
-    for (const [occ, root] of rec.pairs) {
-      if (!roots.has(occ)) roots.set(occ, new Set());
-      roots.get(occ).add(root);
+  const cachedOccs = new Set();
+  if (!refresh) {
+    for (const rec of await loadJsonl(file)) {
+      for (const o of (rec.occs || "").split("|")) if (o) cachedOccs.add(o);
+      for (const [occ, root] of rec.pairs || []) {
+        if (!roots.has(occ)) roots.set(occ, new Set());
+        roots.get(occ).add(root);
+      }
     }
   }
+  const missing = occs.filter(o => !cachedOccs.has(o)).sort();
   const todo = [];
-  for (let i = 0; i < occs.length; i += 250) {
-    const chunk = occs.slice(i, i + 250).sort();
-    const key = chunk.join("|");
-    if (done.has(key)) continue;
-    todo.push({ chunk, key });
+  for (let i = 0; i < missing.length; i += 250) {
+    const chunk = missing.slice(i, i + 250);
+    todo.push({ chunk, key: chunk.join("|") });
   }
-  log(`occupation ancestors: ${todo.length} chunks of <=250 to fetch (${occs.length - todo.length} occs cached)`);
+  log(`occupation ancestors: ${todo.length} chunks of <=250 to fetch (${occs.length - missing.length} already cached, ${missing.length} missing)`);
   for (const { chunk, key } of todo) {
     const rows = await sparql(OCCANC_QUERY(chunk), `occ-ancestors ${chunk.length} occs`);
     const pairs = rows.map(r => [r.occ.value.split("/").pop(), r.root.value.split("/").pop()]);
     await appendJsonl(file, { occs: key, pairs });
-    done.add(key);
     for (const [occ, root] of pairs) {
       if (!roots.has(occ)) roots.set(occ, new Set());
       roots.get(occ).add(root);
@@ -444,7 +439,6 @@ async function main() {
   await mkdir(CACHE_DIR, { recursive: true });
   await mkdir(path.dirname(OUT_FILE), { recursive: true });
   const windowsFile = path.join(CACHE_DIR, "windows.jsonl");
-  const occancFile = path.join(CACHE_DIR, "occanc.jsonl");
 
   // ---- phase 1: cached window scans
   const doneWindows = new Set();
@@ -565,8 +559,7 @@ async function main() {
   log(`phase 2 done: ${entries.length} entries kept (${noLabel} no en label, ${badDates} bad dates, ${excluded} excluded), ${occs.size} distinct occupations`);
 
   // ---- phase 3: resolve occupation -> category roots in chunks
-  const doneOcc = REFRESH ? new Set() : await loadJsonlKeys(occancFile, r => r.occs);
-  const occRoots = await fetchOccAncestors([...occs], doneOcc);
+  const occRoots = await fetchOccAncestors([...occs], REFRESH);
 
   // ---- build cats and final entries
   const CATS_ORDER = Object.fromEntries(CATS.map((c, i) => [c, i]));

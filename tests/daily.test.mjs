@@ -24,6 +24,17 @@ test("dailyPuzzles is deterministic per date", () => {
   assert.deepEqual(dailyPuzzles("2026-12-16", PRESENT), dailyPuzzles("2026-12-16", PRESENT));
 });
 
+test("WELL_KNOWN has clean dates and no impossible lifespans", () => {
+  for (const p of WELL_KNOWN) {
+    if (p.death != null) {
+      assert.ok(p.death >= p.birth, `${p.label} (${p.id}) has negative lifespan ${p.birth}..${p.death}`);
+      assert.ok(p.death - p.birth <= 125, `${p.label} (${p.id}) has lifespan >125y: ${p.birth}..${p.death}`);
+    } else {
+      assert.ok(p.birth >= PRESENT - 120, `${p.label} (${p.id}) marked alive with birth ${p.birth}`);
+    }
+  }
+});
+
 test("dailyPuzzles varies across dates", () => {
   const seen = new Set();
   for (let d = 1; d <= 28; d++) {

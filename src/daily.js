@@ -296,7 +296,7 @@ const QUICK_SPEC = {
   band: { minBirth: 1750, maxBirth: 1985 },
   attempts: [
     // Household names, dead endpoints, 45–105y gap, par 1–2, rich solvability
-    { minGap: 45, maxGap: 105, minPar: 1, maxPar: 2, minSl: 95, minMargin: 10, requireRedundancy: true, allowAliveEnd: false },
+    { minGap: 45, maxGap: 105, minPar: 1, maxPar: 2, minSl: 70, minMargin: 10, requireRedundancy: true, allowAliveEnd: false },
     { minGap: 35, maxGap: 120, minPar: 1, maxPar: 3, minSl: 65, minMargin: 6, requireRedundancy: false, allowAliveEnd: false },
     { minGap: 15, maxGap: 150, minPar: 1, maxPar: 4, minSl: 30, minMargin: 2, requireRedundancy: false, allowAliveEnd: true },
     { minGap: 10, maxGap: 180, minPar: 1, maxPar: 6, minSl: 0, minMargin: 1, requireRedundancy: false, allowAliveEnd: true },
