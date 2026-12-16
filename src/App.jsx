@@ -503,7 +503,7 @@ export default function App() {
       if (changed) setRecords(recs);
     }
     setInputVal(""); inputRef.current?.focus();
-  }, [people, challenge, challengeRange, bounds, labs, opts, largestGap, addedCount, preloadedCount, records, daily, submitDaily]);
+  }, [people, challenge, challengeRange, bounds, labs, opts, largestGap, won, addedCount, preloadedCount, records, daily, submitDaily]);
 
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && suggestions.length > 0) handleSelect(suggestions[0]);

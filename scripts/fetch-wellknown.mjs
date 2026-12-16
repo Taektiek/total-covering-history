@@ -54,7 +54,6 @@ const HI = new Date().getFullYear() + 1; // youngest birth year to scan
 const LIMIT = 600; // max people per window query; hit -> split the window
 const CONCURRENCY = 3; // parallel window scans (WDQS tolerates a few; retries handle 429s)
 const MAX_TOTAL = 4000; // cap on final dataset size (file stays app-friendly)
-const MIN_PER_ERA = 200; // keep at least this many entries per era bucket
 
 const CATS = ["women", "scientists", "philosophers", "artists", "writers", "rulers"];
 const CAT_ROOTS = {
@@ -238,13 +237,14 @@ async function appendJsonl(file, rec) {
 // ---------------------------------------------------------------- phase 1: window scans
 
 const WINDOW_QUERY = (w0, w1, sl) => `SELECT ?item ?birth ?death ?sl WHERE {
-  ?item wdt:P31 wd:Q5 .
   ?item wdt:P569 ?birth .
-  ?item wikibase:sitelinks ?sl .
-  OPTIONAL { ?item wdt:P570 ?death . }
-  FILTER(?sl >= ${sl})
   FILTER(?birth >= "${yf(w0)}-01-01T00:00:00Z"^^xsd:dateTime &&
           ?birth <  "${yf(w1)}-01-01T00:00:00Z"^^xsd:dateTime)
+  hint:Prior hint:rangeSafe true .
+  ?item wikibase:sitelinks ?sl .
+  FILTER(?sl >= ${sl})
+  ?item wdt:P31 wd:Q5 .
+  OPTIONAL { ?item wdt:P570 ?death . }
 } LIMIT ${LIMIT}`;
 
 async function fetchWindow(w0, w1, done, queue, depth = 0, slOverride = null) {
@@ -444,7 +444,6 @@ async function main() {
   await mkdir(CACHE_DIR, { recursive: true });
   await mkdir(path.dirname(OUT_FILE), { recursive: true });
   const windowsFile = path.join(CACHE_DIR, "windows.jsonl");
-  const entitiesFile = path.join(CACHE_DIR, "entities.jsonl");
   const occancFile = path.join(CACHE_DIR, "occanc.jsonl");
 
   // ---- phase 1: cached window scans
@@ -480,7 +479,10 @@ async function main() {
     out.push([w0, w1, null]);
   };
   let queue = [];
-  for (const [w0, w1] of planWindows(LO, HI)) collectMissing(w0, w1, slThreshold(w0), queue);
+  const scanLo = Number(process.env.SCAN_LO ?? LO);
+  for (const [w0, w1] of planWindows(scanLo, HI)) collectMissing(w0, w1, slThreshold(w0), queue);
+  // Process most impactful modern/early-modern windows first (reverse chronological)
+  queue.reverse();
   if (SKIP_SCAN) {
     log(`SKIP_SCAN=1: skipping ${queue.length} remaining window scans, using cache only`);
     queue = [];

@@ -1,34 +1,135 @@
-// Daily leaderboard modal: ranked table of recorded best solutions for one
-// daily puzzle. (A percentile graph was planned but deferred until there is a
-// server-backed board to compute percentiles over.)
-import { fmtMs } from "./daily.js";
+// Daily board modal: shows both puzzles for the selected date (with par medals
+// & spoiler-free share copy), inline player name editor, streak, and recent
+// daily history. Store stays isolated in src/daily.js for a future shared backend.
+import { useState } from "react";
+import {
+  dateKeyOf, dailyPuzzles, bestFor, dailyMedal, dailyStreak, formatDailyShare, fmtMs,
+} from "./daily.js";
+import { PRESENT } from "./lib.js";
 
-export default function Leaderboard({ T, mobile, dateKey, n, entries, highlightId, onClose }) {
+export default function Leaderboard({ T, mobile, dateKey, board, playerName, onUpdateName, onClose }) {
+  const [nameInput, setNameInput] = useState(playerName || "Player");
+  const [copiedKey, setCopiedKey] = useState(null);
+  const todayKey = dateKeyOf();
+  const streak = dailyStreak(board, todayKey);
+  const puzzles = dailyPuzzles(dateKey, PRESENT);
+
+  // Recent solved dates (excluding current dateKey, up to 10)
+  const historyMap = new Map();
+  for (const e of board.entries || []) {
+    if (!historyMap.has(e.dateKey)) historyMap.set(e.dateKey, {});
+    historyMap.get(e.dateKey)[e.n] = e;
+  }
+  const pastDates = [...historyMap.keys()]
+    .filter(dk => dk !== dateKey)
+    .sort((a, b) => (a < b ? 1 : -1))
+    .slice(0, 10);
+
+  const copyShare = (p, best) => {
+    const text = formatDailyShare(dateKey, p, { bridgers: best.bridgers ?? best.people, ms: best.ms });
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => {
+        setCopiedKey(p.n);
+        setTimeout(() => setCopiedKey(k => (k === p.n ? null : k)), 1800);
+      });
+    }
+  };
+
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: T.overlay, zIndex: 1000, display: "flex", alignItems: mobile ? "flex-end" : "center", justifyContent: "center", padding: mobile ? 0 : 20 }}>
       <div onClick={e => e.stopPropagation()} style={{ background: T.card, border: `1px solid ${T.cardBorder}`, borderRadius: mobile ? "16px 16px 0 0" : 16, width: "100%", maxWidth: 560, maxHeight: mobile ? "85dvh" : "85vh", overflow: "auto", boxShadow: "0 24px 64px rgba(0,0,0,0.5)", padding: "18px 22px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-          <div style={{ fontSize: 16, fontWeight: 800, color: T.text }}>🏆 Daily {dateKey} · puzzle #{n}</div>
-          <button onClick={onClose} style={{ background: "none", border: "none", color: T.muted, fontSize: 18, cursor: "pointer" }}>×</button>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 16, fontWeight: 800, color: T.text }}>🏆 Daily Board · {dateKey}</div>
+            {streak > 0 && (
+              <span style={{ fontSize: 11, fontWeight: 700, color: "#e07b54", background: T.surface2, border: `1px solid ${T.border2}`, borderRadius: 10, padding: "2px 8px" }}>
+                🔥 {streak}-day streak
+              </span>
+            )}
+          </div>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", color: T.muted, fontSize: 20, cursor: "pointer" }}>×</button>
         </div>
-        <div style={{ fontSize: 11, color: T.muted, marginBottom: 12 }}>
-          Best-only leaderboard, stored in this browser: fewest people wins, ties broken by time.
-          Compare with friends via the 🔗 share links. The store is isolated in <code>src/daily.js</code> if a shared backend is added later.
+
+        {/* Inline player name editor (non-blocking) */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, fontSize: 12, color: T.muted }}>
+          <span>Player:</span>
+          <input
+            value={nameInput}
+            onChange={e => setNameInput(e.target.value)}
+            onBlur={() => onUpdateName?.(nameInput)}
+            onKeyDown={e => { if (e.key === "Enter") { onUpdateName?.(nameInput); e.currentTarget.blur(); } }}
+            maxLength={32}
+            style={{ padding: "3px 8px", fontSize: 12, background: T.surface2, border: `1px solid ${T.border2}`, borderRadius: 6, color: T.text, width: 150, outline: "none" }}
+          />
+          <span style={{ fontSize: 11, color: T.faint }}>stored locally · fewest bridgers wins</span>
         </div>
-        {entries.length === 0 ? (
-          <div style={{ fontSize: 13, color: T.muted, fontStyle: "italic" }}>No solution recorded yet — finish the puzzle to appear here.</div>
-        ) : (
-          <div>
-            {entries.map((e, i) => (
-              <div key={e.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "5px 8px", borderRadius: 6, background: e.id === highlightId ? T.accentBg : "transparent", border: e.id === highlightId ? `1px solid ${T.accentBorder}` : "1px solid transparent", fontSize: 13 }}>
-                <span style={{ width: 22, color: T.faint, fontWeight: 700 }}>{i + 1}</span>
-                <span style={{ flex: 1, color: T.text, fontWeight: e.id === highlightId ? 700 : 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {e.name}{e.id === highlightId && <span style={{ color: "#d4a843", fontSize: 11 }}> (you)</span>}
-                </span>
-                <span style={{ color: T.text, fontWeight: 700, minWidth: 64, textAlign: "right" }}>{e.people} people</span>
-                <span style={{ color: T.muted, fontSize: 11, minWidth: 48, textAlign: "right" }}>{fmtMs(e.ms)}</span>
+
+        {/* Selected date's two puzzles */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+          {puzzles.map(p => {
+            const best = bestFor(board, dateKey, p.n);
+            const bridgers = best ? (best.bridgers ?? best.people) : null;
+            const medal = best ? dailyMedal(bridgers, p.par) : null;
+            return (
+              <div key={p.n} style={{ background: T.surface2, border: `1px solid ${best ? T.accentBorder : T.border}`, borderRadius: 10, padding: "10px 12px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 800, color: T.text }}>
+                      #{p.n} {p.icon} {p.theme}
+                    </div>
+                    <div style={{ fontSize: 11, color: T.muted, marginTop: 2 }}>
+                      {p.type === "era"
+                        ? `${p.startYear}–${p.endYear} (${p.gap}y) · par ${p.par}`
+                        : `${p.anchorLabel} → ${p.endLabel} (${p.gap}y gap) · par ${p.par}`}
+                    </div>
+                  </div>
+                  {best ? (
+                    <div style={{ textAlign: "right", flexShrink: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 800, color: T.text }}>
+                        {medal.icon} {bridgers} {bridgers === 1 ? "bridger" : "bridgers"}
+                      </div>
+                      <div style={{ fontSize: 11, color: T.muted }}>
+                        {fmtMs(best.ms)} ·{" "}
+                        <button onClick={() => copyShare(p, best)}
+                          style={{ background: "none", border: "none", color: T.accent, cursor: "pointer", fontSize: 11, fontWeight: 700, padding: 0 }}>
+                          {copiedKey === p.n ? "✓ copied" : "📋 share"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: 11, color: T.faint, fontStyle: "italic" }}>unsolved</span>
+                  )}
+                </div>
               </div>
-            ))}
+            );
+          })}
+        </div>
+
+        {/* Past daily history */}
+        {pastDates.length > 0 && (
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.8, color: T.muted, textTransform: "uppercase", marginBottom: 6 }}>
+              Recent history
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {pastDates.map(dk => {
+                const row = historyMap.get(dk);
+                const r1 = row[1], r2 = row[2];
+                return (
+                  <div key={dk} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "5px 8px", borderRadius: 6, background: T.surface, border: `1px solid ${T.border}`, fontSize: 12 }}>
+                    <span style={{ fontWeight: 700, color: T.text }}>{dk}</span>
+                    <div style={{ display: "flex", gap: 12, color: T.muted }}>
+                      <span>
+                        ⚡ {r1 ? `${dailyMedal(r1.bridgers ?? r1.people, r1.par).icon} ${r1.bridgers ?? r1.people}` : "—"}
+                      </span>
+                      <span>
+                        🔥 {r2 ? `${dailyMedal(r2.bridgers ?? r2.people, r2.par).icon} ${r2.bridgers ?? r2.people}` : "—"}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

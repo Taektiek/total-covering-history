@@ -1,66 +1,50 @@
 // Home screen, designed around one question: "what do I do now?"
 // Hero states the goal and offers the two obvious next actions (play today's
-// chained puzzles / quick tutorial), a 3-step how-to removes the rules
-// upfront, then progressive disclosure: daily chain → classic challenges →
+// daily puzzles / quick tutorial), a 3-step how-to removes the rules upfront,
+// then progressive disclosure: daily pair + archive → classic challenges →
 // custom builder (collapsed) → load a save.
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
-  PRESETS, CATEGORIES, TUTORIAL, TUTORIAL_DONE_KEY, yearLabel, searchPeople, fetchPersonDates, fetchPersonDetails,
+  PRESETS, CATEGORIES, TUTORIAL, TUTORIAL_DONE_KEY, PRESENT,
+  yearLabel, searchPeople, fetchPersonDates, fetchPeopleThumbnails,
 } from "./lib";
 import { useIsMobile } from "./useIsMobile";
-import { dateKeyOf, dailyPuzzles, dailyDef, bestFor, fmtMs } from "./daily.js";
+import {
+  dateKeyOf, recentDateKeys, dailyPuzzles, dailyDef, bestFor, dailyMedal, dailyStreak, fmtMs,
+} from "./daily.js";
 
-// Loads display info (label, years, Wikipedia thumbnail) for one person.
-function usePersonInfo(qid) {
+// Loads display dates for a PresetCard anchor/end (thumbnails come from the
+// batched StartScreen map so we don't fire 45 HTTP calls on mount).
+function usePresetDates(qid) {
   const [info, setInfo] = useState(null);
   useEffect(() => {
     if (!qid) return;
     let cancelled = false;
-    (async () => {
-      const [dates, details] = await Promise.all([
-        fetchPersonDates(qid, false), // anchors may be semi-legendary (e.g. Homer)
-        fetchPersonDetails(qid),
-      ]);
-      if (!cancelled) setInfo({
-        qid,
-        label: dates?.label || details?.wikiTitle || qid,
-        birth: dates?.birth ?? null,
-        death: dates?.death ?? null,
-        image: details?.image || null,
-      });
-    })();
+    fetchPersonDates(qid, false).then(dates => {
+      if (!cancelled) setInfo(dates ? { qid, label: dates.label, birth: dates.birth, death: dates.death } : { qid, label: qid, birth: null, death: null });
+    });
     return () => { cancelled = true; };
   }, [qid]);
   return info;
 }
 
-function PersonChip({ info, T, role }) {
-  if (!info) return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 120 }}>
-      <div style={{ width: 44, height: 54, borderRadius: 6, background: T.border }} />
-      <div style={{ fontSize: 12, color: T.muted }}>Loading…</div>
-    </div>
-  );
+function PersonChip({ label, sublabel, image, T }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 120 }}>
-      {info.image
-        ? <img src={info.image} alt={info.label} style={{ width: 44, height: 54, objectFit: "cover", borderRadius: 6, border: `2px solid ${T.border2}` }} />
-        : <div style={{ width: 44, height: 54, borderRadius: 6, background: T.surface2, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20 }}>👤</div>}
-      <div>
-        <div style={{ fontSize: 12, fontWeight: 700, color: T.text, lineHeight: 1.2 }}>{info.label}</div>
-        <div style={{ fontSize: 10, color: T.muted }}>
-          {role === "end"
-            ? `b. ${info.birth !== null ? yearLabel(info.birth) : ""}`
-            : info.birth !== null ? `b. ${yearLabel(info.birth)}` : ""}
-        </div>
+    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 118 }}>
+      {image
+        ? <img src={image} alt={label} style={{ width: 42, height: 52, objectFit: "cover", borderRadius: 6, border: `2px solid ${T.border2}`, flexShrink: 0 }} />
+        : <div style={{ width: 42, height: 52, borderRadius: 6, background: T.surface2, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, flexShrink: 0 }}>👤</div>}
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 12, fontWeight: 700, color: T.text, lineHeight: 1.2 }}>{label}</div>
+        {sublabel && <div style={{ fontSize: 10, color: T.muted, marginTop: 1 }}>{sublabel}</div>}
       </div>
     </div>
   );
 }
 
-function PresetCard({ preset, T, onPick, busy, records }) {
-  const anchor = usePersonInfo(preset.anchorId);
-  const end = usePersonInfo(preset.endId || null);
+function PresetCard({ preset, T, onPick, busy, records, thumbs }) {
+  const anchor = usePresetDates(preset.anchorId);
+  const end = usePresetDates(preset.endId || null);
   return (
     <div
       onClick={() => !busy && onPick({ ...preset, custom: false })}
@@ -87,10 +71,20 @@ function PresetCard({ preset, T, onPick, busy, records }) {
         </div>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <PersonChip info={anchor} T={T} role="start" />
-        {end && <div style={{ color: T.faint, fontSize: 18 }}>→</div>}
-        {end
-          ? <PersonChip info={end} T={T} role="end" />
+        <PersonChip
+          label={anchor?.label || "Loading…"}
+          sublabel={anchor?.birth != null ? `b. ${yearLabel(anchor.birth)}` : ""}
+          image={thumbs[preset.anchorId]?.image}
+          T={T}
+        />
+        {preset.endId && <div style={{ color: T.faint, fontSize: 18 }}>→</div>}
+        {preset.endId
+          ? <PersonChip
+              label={end?.label || "Loading…"}
+              sublabel={end?.death != null ? `d. ${yearLabel(end.death)}` : ""}
+              image={thumbs[preset.endId]?.image}
+              T={T}
+            />
           : <div style={{ fontSize: 11, color: T.faint, alignSelf: "center" }}>→ present</div>}
       </div>
       <div style={{ fontSize: 11.5, color: T.muted, lineHeight: 1.5 }}>{preset.desc}</div>
@@ -98,41 +92,78 @@ function PresetCard({ preset, T, onPick, busy, records }) {
   );
 }
 
-// One daily puzzle card: two famous people whose lives you must bridge.
-function DailyCard({ puzzle, dateKey, best, solved, T, onPick, busy, isNext }) {
-  const anchor = usePersonInfo(puzzle.anchorId);
-  const end = usePersonInfo(puzzle.endId);
-  const diffLabel = puzzle.n === 1 ? "easy" : puzzle.n === 2 ? "medium" : "hard";
+// One daily puzzle card: renders immediately from static puzzle metadata
+// (pair bridge or Wednesday pure era cover); thumbnails fill in lazily.
+function DailyCard({ puzzle, dateKey, best, T, onPick, busy, isNext, thumbs }) {
+  const solved = !!best;
+  const bridgers = best ? (best.bridgers ?? best.people) : null;
+  const medal = best ? dailyMedal(bridgers, puzzle.par) : null;
+  const tierTag = puzzle.kind === "quick" ? "Quick · Open" : "Daily Challenge";
+
   return (
     <button onClick={() => !busy && onPick(dailyDef(dateKey, puzzle))} disabled={busy}
       style={{
+        display: "flex", flexDirection: "column", justifyContent: "space-between", width: "100%", height: "100%",
         textAlign: "left", background: solved ? T.surface : T.surface2,
-        border: `2px solid ${isNext ? T.accentBorder : T.border2}`, borderRadius: 12, padding: "12px 14px",
-        cursor: busy ? "wait" : "pointer", color: T.text, fontFamily: "inherit", position: "relative",
+        border: `2px solid ${isNext ? T.accentBorder : T.border2}`, borderRadius: 12, padding: "14px 16px",
+        cursor: busy ? "wait" : "pointer", color: T.text, fontFamily: "inherit",
         opacity: busy ? 0.6 : 1, transition: "border-color 0.1s, transform 0.1s",
       }}
       onMouseEnter={e => { e.currentTarget.style.transform = "translateY(-2px)"; }}
       onMouseLeave={e => { e.currentTarget.style.transform = "none"; }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <span style={{ fontSize: 13, fontWeight: 800 }}>
-          #{puzzle.n} · {diffLabel}
-          {solved && <span style={{ color: "#5bb86a", marginLeft: 6 }}>✓ solved</span>}
-          {isNext && !solved && <span style={{ color: T.accent, marginLeft: 6, fontSize: 11 }}>▶ next</span>}
-        </span>
-        <span style={{ fontSize: 10, color: T.faint }}>{puzzle.span}y window</span>
+      <div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 10 }}>
+          <span style={{ fontSize: 14, fontWeight: 800 }}>
+            {puzzle.icon} {puzzle.theme}
+            {solved && <span style={{ color: "#5bb86a", marginLeft: 6, fontSize: 12 }}>✓</span>}
+            {isNext && !solved && <span style={{ color: T.accent, marginLeft: 6, fontSize: 11 }}>▶ next</span>}
+          </span>
+          <span style={{ fontSize: 10, fontWeight: 700, color: T.accent, background: T.accentBg, border: `1px solid ${T.accentBorder}`, borderRadius: 10, padding: "2px 7px", whiteSpace: "nowrap" }}>
+            par {puzzle.par}
+          </span>
+        </div>
+
+        {puzzle.type === "era" ? (
+          <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 8, padding: "10px 12px", marginBottom: 8 }}>
+            <div style={{ fontSize: 15, fontWeight: 800, color: T.text }}>
+              {yearLabel(puzzle.startYear)} → {yearLabel(puzzle.endYear)}
+            </div>
+            <div style={{ fontSize: 11, color: T.muted, marginTop: 2 }}>
+              Pure {puzzle.gap}-year era cover — no preloaded endpoints!
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+            <PersonChip
+              label={puzzle.anchorLabel}
+              sublabel={`d. ${yearLabel(puzzle.anchorDeath)}`}
+              image={thumbs[puzzle.anchorId]?.image}
+              T={T}
+            />
+            <div style={{ color: T.faint, fontSize: 16 }}>→</div>
+            <PersonChip
+              label={puzzle.endLabel}
+              sublabel={`b. ${yearLabel(puzzle.endBirth)}`}
+              image={thumbs[puzzle.endId]?.image}
+              T={T}
+            />
+          </div>
+        )}
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <PersonChip info={anchor} T={T} role="start" />
-        <div style={{ color: T.faint, fontSize: 16 }}>→</div>
-        <PersonChip info={end} T={T} role="end" />
-      </div>
-      <div style={{ fontSize: 11, color: T.muted, marginTop: 8 }}>
-        {yearLabel(puzzle.startYear)} – {yearLabel(puzzle.endYear)}
-        {puzzle.mode && <> · <span style={{ color: T.accent, fontWeight: 700 }}>{CATEGORIES[puzzle.mode].label}</span> only</>}
-      </div>
-      <div style={{ fontSize: 11, color: best ? "#d4a843" : T.faint, marginTop: 3 }}>
-        {best ? `🏆 your best: ${best.people} people · ${fmtMs(best.ms)}` : "unsolved — bridge their lives!"}
+
+      <div>
+        <div style={{ fontSize: 11, color: T.muted, marginTop: 4 }}>
+          {puzzle.type === "era"
+            ? `${tierTag} · ${puzzle.gap}y window`
+            : `${tierTag} · ${puzzle.gap}y gap (${yearLabel(puzzle.gapStart)}–${yearLabel(puzzle.gapEnd)})`}
+          {puzzle.mode && <> · <span style={{ color: T.accent, fontWeight: 700 }}>{CATEGORIES[puzzle.mode].label}</span> only</>}
+        </div>
+        <div style={{ fontSize: 11.5, color: best ? "#d4a843" : T.faint, marginTop: 4, fontWeight: best ? 700 : 400 }}>
+          {best
+            ? `${medal.icon} best: ${bridgers} ${bridgers === 1 ? "bridger" : "bridgers"} · ${fmtMs(best.ms)}`
+            : puzzle.type === "era" ? "unsolved — cover every year!" : "unsolved — bridge their lives!"}
+        </div>
       </div>
     </button>
   );
@@ -238,18 +269,51 @@ function CustomForm({ T, onStart, busy, mobile }) {
 }
 
 const STEPS = [
-  ["🎯", "Pick a challenge", "Today's 3 puzzles chain automatically — finish one, the next starts."],
+  ["🎯", "Two daily puzzles", "A fast ⚡ Quick Bridge plus a rotating 🔥 Daily Challenge (new theme each day of the week)."],
   ["🔎", "Search & add people", "Type any name from history and click to add their lifespan to the timeline."],
-  ["🕳️", "Fill every red gap", "Every year must be covered by someone alive. Fewest people wins — your best is saved. 🏆"],
+  ["🥇", "Hit par with fewer lives", "Cover every red gap. Optimize your chain to match par and share your spoiler-free result!"],
 ];
 
-export default function StartScreen({ T, dark, setDark, onStart, onContinue, continueGame, onLoadFile, loadError, busy, records, board, mobile: mobileProp }) {
+export default function StartScreen({ T, dark, setDark, onStart, onContinue, continueGame, onLoadFile, onOpenBoard, loadError, busy, records, board, mobile: mobileProp }) {
   const detectedMobile = useIsMobile();
   const mobile = mobileProp ?? detectedMobile;
   const todayKey = dateKeyOf();
-  const puzzles = dailyPuzzles(todayKey, new Date().getFullYear());
-  const solvedCount = puzzles.filter(p => bestFor(board, todayKey, p.n)).length;
-  const firstUnsolved = puzzles.find(p => !bestFor(board, todayKey, p.n)) ?? puzzles[0];
+  const [selectedDate, setSelectedDate] = useState(todayKey);
+  const archiveDates = useMemo(() => recentDateKeys(todayKey, 14), [todayKey]);
+
+  const puzzles = useMemo(() => dailyPuzzles(selectedDate, PRESENT), [selectedDate]);
+  const todayPuzzles = useMemo(() => dailyPuzzles(todayKey, PRESENT), [todayKey]);
+  const solvedCount = puzzles.filter(p => bestFor(board, selectedDate, p.n)).length;
+  const todaySolvedCount = todayPuzzles.filter(p => bestFor(board, todayKey, p.n)).length;
+  const firstUnsolvedToday = todayPuzzles.find(p => !bestFor(board, todayKey, p.n)) ?? todayPuzzles[0];
+  const firstUnsolvedSelected = puzzles.find(p => !bestFor(board, selectedDate, p.n)) ?? puzzles[0];
+  const streak = useMemo(() => dailyStreak(board, todayKey), [board, todayKey]);
+
+  // Batch-load thumbnails for visible daily + preset people in 2 HTTP calls total
+  const [thumbs, setThumbs] = useState({});
+  const thumbIdsKey = useMemo(() => {
+    const ids = [];
+    for (const p of puzzles) {
+      if (p.anchorId) ids.push(p.anchorId);
+      if (p.endId) ids.push(p.endId);
+    }
+    for (const pr of PRESETS) {
+      if (pr.anchorId) ids.push(pr.anchorId);
+      if (pr.endId) ids.push(pr.endId);
+    }
+    return [...new Set(ids)].join("|");
+  }, [puzzles]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const ids = thumbIdsKey ? thumbIdsKey.split("|") : [];
+    if (!ids.length) return;
+    fetchPeopleThumbnails(ids).then(res => {
+      if (!cancelled) setThumbs(prev => ({ ...prev, ...res }));
+    });
+    return () => { cancelled = true; };
+  }, [thumbIdsKey]);
+
   const [tutorialDone, setTutorialDone] = useState(() => {
     try { return !!localStorage.getItem(TUTORIAL_DONE_KEY); } catch { return false; }
   });
@@ -281,7 +345,7 @@ export default function StartScreen({ T, dark, setDark, onStart, onContinue, con
         </div>
         {loadError && <div style={{ color: "#e07b54", fontSize: 13, marginBottom: 12 }}>{loadError}</div>}
 
-        {/* continue autosaved game — the most likely next action if one exists */}
+        {/* continue autosaved game */}
         {continueGame?.challenge && (
           <button onClick={() => !busy && onContinue()} disabled={busy}
             style={{ display: "block", width: "100%", textAlign: "left", background: T.accentBg, border: `2px solid ${T.accentBorder}`, borderRadius: 14, padding: mobile ? "14px 16px" : "16px 20px", marginBottom: 14, cursor: busy ? "wait" : "pointer", color: T.text, fontFamily: "inherit", opacity: busy ? 0.6 : 1 }}
@@ -297,7 +361,7 @@ export default function StartScreen({ T, dark, setDark, onStart, onContinue, con
             </div>
             <div style={{ fontSize: 13, color: T.text, marginTop: 4, fontWeight: 600 }}>
               🕰️ {continueGame.challenge.name}
-              {continueGame.challenge.daily && <> · 📅 puzzle #{continueGame.challenge.daily.n}/3</>}
+              {continueGame.challenge.daily && <> · 📅 {continueGame.challenge.daily.dateKey} #{continueGame.challenge.daily.n}/2</>}
             </div>
           </button>
         )}
@@ -308,12 +372,12 @@ export default function StartScreen({ T, dark, setDark, onStart, onContinue, con
             Cover all of history with as few lives as possible.
           </h1>
           <p style={{ fontSize: mobile ? 13.5 : 15, color: T.muted, lineHeight: 1.55, margin: "0 0 18px", maxWidth: 640 }}>
-            Every year on the timeline must be covered by someone who was alive. Bridge the gap between
-            two famous lives — search anyone in history, add their lifespan, and win with the fewest people.
+            Every year on the timeline must be covered by someone who was alive. Play today's
+            two daily puzzles — a fast Quick Bridge and a rotating Daily Challenge — and aim for par!
           </p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 20 }}>
-            <button onClick={() => !busy && onStart(dailyDef(todayKey, firstUnsolved))} disabled={busy} style={primaryBtn}>
-              ▶ Play today's puzzles {solvedCount > 0 && `(${solvedCount}/3 done)`}
+            <button onClick={() => !busy && onStart(dailyDef(todayKey, firstUnsolvedToday))} disabled={busy} style={primaryBtn}>
+              ▶ Play today's puzzles {todaySolvedCount > 0 && `(${todaySolvedCount}/2 done)`}
             </button>
             <button onClick={() => { if (!busy) { setTutorialDone(true); onStart({ ...TUTORIAL, custom: false }); } }} disabled={busy} style={secondaryBtn}
               title={TUTORIAL.desc}>
@@ -334,36 +398,65 @@ export default function StartScreen({ T, dark, setDark, onStart, onContinue, con
           </div>
         </div>
 
-        {/* daily chain */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "22px 0 10px" }}>
-          <div style={{ fontSize: 16, fontWeight: 800 }}>📅 Today's puzzles — {todayKey}</div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: solvedCount === 3 ? "#5bb86a" : T.accent, background: T.accentBg, border: `1px solid ${T.accentBorder}`, borderRadius: 12, padding: "2px 10px" }}>
-            {solvedCount}/3 solved
+        {/* daily pair + archive */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", margin: "22px 0 10px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 16, fontWeight: 800 }}>
+              📅 {selectedDate === todayKey ? "Today's puzzles" : `Daily Archive · ${selectedDate}`}
+            </div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: solvedCount === 2 ? "#5bb86a" : T.accent, background: T.accentBg, border: `1px solid ${T.accentBorder}`, borderRadius: 12, padding: "2px 10px" }}>
+              {solvedCount}/2 solved
+            </div>
+            {streak > 0 && (
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#e07b54", background: T.surface, border: `1px solid ${T.border2}`, borderRadius: 12, padding: "2px 9px" }}>
+                🔥 {streak}-day streak
+              </div>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <select
+              aria-label="Daily puzzle date"
+              value={selectedDate}
+              onChange={e => setSelectedDate(e.target.value)}
+              style={{ padding: "4px 8px", fontSize: 12, background: T.surface2, color: T.text, border: `1px solid ${T.border2}`, borderRadius: 6, cursor: "pointer" }}
+            >
+              {archiveDates.map(dk => {
+                const cnt = (bestFor(board, dk, 1) ? 1 : 0) + (bestFor(board, dk, 2) ? 1 : 0);
+                return (
+                  <option key={dk} value={dk}>
+                    {dk === todayKey ? `Today (${dk})` : dk}{cnt > 0 ? ` · ${cnt}/2 ✓` : ""}
+                  </option>
+                );
+              })}
+            </select>
+            {onOpenBoard && (
+              <button onClick={() => onOpenBoard(selectedDate)}
+                style={{ padding: "4px 10px", fontSize: 12, fontWeight: 700, background: T.accentBg, color: T.accent, border: `1px solid ${T.accentBorder}`, borderRadius: 6, cursor: "pointer" }}>
+                🏆 Board
+              </button>
+            )}
           </div>
         </div>
         <div style={{ fontSize: 11.5, color: T.muted, marginBottom: 12 }}>
-          Three fresh pairs of famous lives each day, easiest first. Finish one and the next starts automatically —
-          your best (fewest people, then fastest) is saved locally and shareable via 🔗.
+          Two puzzles each day: an open ⚡ Quick Bridge and a rotating 🔥 Daily Challenge (Mon Modern · Tue Women/Writers · Wed Era Cover · Thu Scientists/Artists · Fri Historical Leap · Sat Weekend Epic · Sun Philosophers/Rulers).
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: mobile ? "1fr" : "repeat(3, 1fr)", gap: 12, marginBottom: 8 }}>
-          {puzzles.map((p, i) => (
-            <div key={p.n} style={{ display: "flex", alignItems: "stretch", gap: 0 }}>
-              <div style={{ flex: 1 }}>
-                <DailyCard
-                  puzzle={p} dateKey={todayKey} T={T} busy={busy}
-                  best={bestFor(board, todayKey, p.n)} solved={!!bestFor(board, todayKey, p.n)}
-                  isNext={p.n === firstUnsolved.n} onPick={onStart}
-                />
-              </div>
-              {i < puzzles.length - 1 && !mobile && <div style={{ alignSelf: "center", color: T.faint, fontSize: 16, margin: "0 2px" }}>→</div>}
-            </div>
+        <div style={{ display: "grid", gridTemplateColumns: mobile ? "1fr" : "repeat(2, 1fr)", gap: 12, marginBottom: 8 }}>
+          {puzzles.map(p => (
+            <DailyCard
+              key={`${selectedDate}-${p.n}`}
+              puzzle={p} dateKey={selectedDate} T={T} busy={busy}
+              best={bestFor(board, selectedDate, p.n)}
+              isNext={p.n === firstUnsolvedSelected.n}
+              onPick={onStart}
+              thumbs={thumbs}
+            />
           ))}
         </div>
 
         {/* classic challenges */}
         <div style={{ fontSize: 16, fontWeight: 800, margin: "26px 0 10px" }}>🏛️ Classic challenges</div>
         <div style={{ display: "grid", gridTemplateColumns: mobile ? "1fr" : "repeat(auto-fill, minmax(380px, 1fr))", gap: 14 }}>
-          {PRESETS.map(p => <PresetCard key={p.key} preset={p} T={T} onPick={onStart} busy={busy} records={records} />)}
+          {PRESETS.map(p => <PresetCard key={p.key} preset={p} T={T} onPick={onStart} busy={busy} records={records} thumbs={thumbs} />)}
         </div>
 
         {/* custom builder — progressive disclosure */}
