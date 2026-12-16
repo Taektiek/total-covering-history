@@ -687,18 +687,17 @@ export default function App() {
 
   // ☰ menu entries (secondary actions) — plain descriptors; GameMenu maps keys
   // to handlers, so no closures/ref access happen during render
-  const menuItems = [{ key: "back", label: "⏏ Back to menu" }];
+  const menuItems = [];
   if (view && bounds && (view[0] !== bounds[0] || view[1] !== bounds[1])) menuItems.push({ key: "resetZoom", label: "↺ Reset zoom" });
   menuItems.push({ key: "save", label: "💾 Save to file" });
   menuItems.push({ key: "share", label: "🔗 Copy share link" });
   if (labs.undo) menuItems.push({ key: "undo", label: `↩ Undo${undoDepth > 0 ? ` (${undoDepth})` : ""}` });
-  if (challenge?.daily) menuItems.push({ key: "board", label: "🏆 Daily leaderboard" });
+  if (challenge?.daily) menuItems.push({ key: "board", label: "🏆 Daily board" });
   menuItems.push({ key: "clearSave", label: "🗑 Forget saved game" });
 
   const onMenuAction = (key) => {
     setMenuOpen(false);
-    if (key === "back") backToMenu();
-    else if (key === "resetZoom") setView([bounds[0], bounds[1]]);
+    if (key === "resetZoom") setView([bounds[0], bounds[1]]);
     else if (key === "save") handleSave();
     else if (key === "share") handleShare();
     else if (key === "undo") doUndo();
@@ -749,20 +748,30 @@ export default function App() {
       {/* Sticky top */}
       <div style={{ position: "sticky", top: 0, zIndex: 50, background: T.bg, borderBottom: `1px solid ${T.border}`, padding: mobile ? "10px 12px 8px" : "14px 20px 10px" }}>
         <div style={{ maxWidth: 1060, margin: "0 auto" }}>
-          {/* header: what this is (left) + theme & one menu (right) */}
+          {/* header: home + what this is (left) + theme & one menu (right) */}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 10 }}>
-            <div style={{ minWidth: 0 }}>
-              <h1 style={{ fontSize: mobile ? 15 : 17, fontWeight: 700, margin: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                🕰️ {challenge.name}
-              </h1>
-              <div style={{ fontSize: 11, color: T.muted, marginTop: 2 }}>
-                {challenge.anchor
-                  ? <>{challenge.anchor.label} ({yearLabel(bounds[0])}) → {challenge.end ? `${challenge.end.label} (${yearLabel(bounds[1])})` : `present (${yearLabel(bounds[1])})`}</>
-                  : <>{yearLabel(bounds[0])} → {yearLabel(bounds[1])}</>}
-                {challenge.mode && <> · <strong style={{ color: T.accent }}>{CATEGORIES[challenge.mode].label}</strong> only</>}
-                {challenge.daily && <> · 📅 {challenge.daily.dateKey} · #{challenge.daily.n}/2</>}
-                {" · "}
-                <a href="https://0rwx.com/" target="_blank" rel="noreferrer" title="0rwx AI usage label: AI made — I curate" style={{ color: T.faint, textDecoration: "none" }}>AI:X</a>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+              <button
+                style={btnStyle({ padding: "5px 9px", fontSize: 14, flexShrink: 0 })}
+                onClick={backToMenu}
+                title="Back to menu"
+                aria-label="Back to menu"
+              >
+                🏠
+              </button>
+              <div style={{ minWidth: 0 }}>
+                <h1 style={{ fontSize: mobile ? 15 : 17, fontWeight: 700, margin: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  🕰️ {challenge.name}
+                </h1>
+                <div style={{ fontSize: 11, color: T.muted, marginTop: 2 }}>
+                  {challenge.anchor
+                    ? <>{challenge.anchor.label} ({yearLabel(bounds[0])}) → {challenge.end ? `${challenge.end.label} (${yearLabel(bounds[1])})` : `present (${yearLabel(bounds[1])})`}</>
+                    : <>{yearLabel(bounds[0])} → {yearLabel(bounds[1])}</>}
+                  {challenge.mode && <> · <strong style={{ color: T.accent }}>{CATEGORIES[challenge.mode].label}</strong> only</>}
+                  {challenge.daily && <> · 📅 {challenge.daily.dateKey} · #{challenge.daily.n}/2</>}
+                  {" · "}
+                  <a href="https://0rwx.com/" target="_blank" rel="noreferrer" title="0rwx AI usage label: AI made — I curate" style={{ color: T.faint, textDecoration: "none" }}>AI:X</a>
+                </div>
               </div>
             </div>
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0, position: "relative" }}>
