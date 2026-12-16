@@ -30,7 +30,7 @@ Data comes live from [Wikidata](https://www.wikidata.org) and [Wikipedia](https:
   - click any red gap on the timeline (or the "largest gap" button) to play a focused challenge on it, or
   - enter a custom start/end year in the Challenges panel.
   - Coverage %, completion and person count are shown specifically for that range, and only people overlapping the range can be added while it's active.
-- **💾 Autosave (standard)** — your in-progress game (challenge, people, gap range) is continuously saved to `localStorage`; reopening the page auto-continues where you left off, and the home screen shows a ▶ Continue card (with people/coverage) whenever a saved game exists. A `#c=…` share link takes priority. The ☰ menu has 🗑 to forget the saved game.
+- **💾 Autosave (standard)** — your in-progress game (challenge, people, gap range) is continuously saved to `localStorage`; reopening the page lands on the home screen with a ▶ Continue bar (with people/coverage) to resume anytime. A `#c=…` share link opens directly into that game. The ☰ menu has 🗑 to forget the saved game.
 - **Save / load** your progress as a JSON file (`{ "version": 2, "challenge": {...}, "ids": [...], "range?": [...] }`), including the active challenge mode and gap range.
 - Light/dark theme.
 - **🏅 Local records (standard)** — your fewest-people best per challenge (and per gap range) is remembered in `localStorage` and shown on the home screen and win banner (`src/features.js`).

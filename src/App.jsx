@@ -17,7 +17,7 @@ import Leaderboard from "./Leaderboard";
 import { useIsMobile } from "./useIsMobile";
 import {
   loadBoard, submitResult, getPlayerName, setPlayerName, fmtMs,
-  dailyPuzzles, dailyDef, nextDaily, dailyMedal, formatDailyShare, dateKeyOf, wellKnownById,
+  dailyPuzzles, dailyDef, nextDaily, dailyMedal, formatDailyShare, wellKnownById,
 } from "./daily.js";
 
 // ☰ dropdown with the secondary actions (save/load/share/labs/…), kept out of
@@ -619,31 +619,6 @@ export default function App() {
     } catch (err) {
       setLoadError("Could not restore the saved game: " + err.message);
     }
-  }, [startChallenge]);
-
-  // restore the autosaved game on open (a #c= share link takes priority).
-  // Skip auto-restoring completed dailies or dailies from a previous date so
-  // returning on a new day lands cleanly on today's fresh puzzles.
-  const autosaveRestoredRef = useRef(false);
-  useEffect(() => {
-    if (autosaveRestoredRef.current) return;
-    if (typeof window !== "undefined" && window.location.hash.startsWith("#c=")) return;
-    autosaveRestoredRef.current = true;
-    const saved = loadAutosave();
-    if (!saved) return;
-    if (saved.challenge?.daily) {
-      if (saved.challenge.daily.dateKey !== dateKeyOf()) return;
-      if (saved.progress?.coverPct === "100.0") return;
-    }
-    const t = setTimeout(() => {
-      try {
-        const { def, ids, restoreRange, restoreElapsedMs } = defFromPayload(saved);
-        startChallenge(def, ids, restoreRange, restoreElapsedMs).then(ok => {
-          if (ok) setNotice("👋 Continued your saved game.");
-        });
-      } catch { /* bad autosave — ignore */ }
-    }, 0);
-    return () => clearTimeout(t);
   }, [startChallenge]);
 
   const loadFile = async (file) => {
